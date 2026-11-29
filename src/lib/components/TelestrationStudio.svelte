@@ -3130,6 +3130,12 @@
         (projectStore.chromaFloorConfig.mode ?? "ai-silhouette") ===
           "ai-silhouette" &&
         segModelAvailable;
+      const exportDrawings = isFloorBlend
+        ? drawings.map((d) => ({
+            ...d,
+            isChromaFloor: d.isChromaFloor ?? isFloorElType(d.type),
+          }))
+        : drawings;
 
       if (needsAnimatedExport) {
         const tmpRoot = await invoke<string>("get_temp_dir");
@@ -3152,7 +3158,7 @@
             projectStore.videoFilePath,
             activeClip.startTime,
             activeClip.endTime,
-            8,
+            Math.min(12, overlayFps),
           );
         }
 
@@ -3229,7 +3235,7 @@
               : homographyResult
             : null;
           exportNotice = `Merender frame telestrasi bergerak (${i + 1}/${totalFrames})...`;
-          const pngBase64 = renderDrawingsToDataUrl(drawings, 1280, 720, t, {
+          const pngBase64 = renderDrawingsToDataUrl(exportDrawings, 1280, 720, t, {
             videoEl,
             homographyResult: frameHomography,
             chromaConfig: projectStore.chromaFloorConfig,
@@ -3272,7 +3278,7 @@
                 )
               : homographyResult
             : null;
-          const stopOverlay = renderDrawingsToDataUrl(drawings, 1280, 720, st.time, {
+          const stopOverlay = renderDrawingsToDataUrl(exportDrawings, 1280, 720, st.time, {
             videoEl,
             homographyResult: stopHomography,
             chromaConfig: projectStore.chromaFloorConfig,
@@ -3348,7 +3354,7 @@
             : null;
           exportNotice = `Merender grafis jeda #${si + 1}/${effectiveStops.length}...`;
           const overlayBase64 = renderDrawingsToDataUrl(
-            drawings,
+            exportDrawings,
             1920,
             1080,
             st.time,

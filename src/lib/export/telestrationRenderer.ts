@@ -35,6 +35,7 @@ export interface RenderExportOptions {
   activeTool?: DrawingToolType;
   isPaused?: boolean;
   isRealtimePlayback?: boolean;
+  isTransparentExport?: boolean;
   subtitleText?: string | null;
   subtitleCues?: SubtitleCue[];
   burnSubtitle?: boolean;
@@ -504,7 +505,10 @@ export function renderDrawingsToDataUrl(
   if (!ctx) return '';
 
   ctx.clearRect(0, 0, width, height);
-  renderDrawingsToCanvas(ctx, drawings, width, height, currentTime, options);
+  renderDrawingsToCanvas(ctx, drawings, width, height, currentTime, {
+    ...options,
+    isTransparentExport: options.isTransparentExport ?? true,
+  });
   return canvas.toDataURL('image/png');
 }
 
@@ -550,7 +554,7 @@ function drawSingleElement(
     return;
   }
   ctx.globalAlpha *= lifeAlpha;
-  if (!skipScreenBlend && el.isChromaFloor) {
+  if (!skipScreenBlend && !options.isTransparentExport && el.isChromaFloor) {
     ctx.globalCompositeOperation = 'screen';
   }
   if (animStyle === 'fade') {
@@ -600,7 +604,7 @@ function drawSingleElement(
       const beamTopWidth = 36 * scaleFactor * radMult;
 
       const beamGrad = ctx.createLinearGradient(cx, cy - beamHeight, cx, cy);
-      beamGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      beamGrad.addColorStop(0, hexToRgba(el.color || '#00f0ff', 0));
       beamGrad.addColorStop(0.3, hexToRgba(el.color || '#00f0ff', 0.08));
       beamGrad.addColorStop(0.8, hexToRgba(el.color || '#00f0ff', 0.22));
       beamGrad.addColorStop(1, hexToRgba(el.color || '#00f0ff', 0.42));
@@ -618,7 +622,7 @@ function drawSingleElement(
       const floorGrad = ctx.createRadialGradient(cx, cy, ry * 0.15, cx, cy, rx);
       floorGrad.addColorStop(0, hexToRgba(el.color || '#00f0ff', 0.65));
       floorGrad.addColorStop(0.65, hexToRgba(el.color || '#00f0ff', 0.25));
-      floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      floorGrad.addColorStop(1, hexToRgba(el.color || '#00f0ff', 0));
 
       ctx.beginPath();
       ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
@@ -1130,7 +1134,7 @@ function drawSingleElement(
         const ery = 11 * scaleFactor;
         const grad = ctx.createRadialGradient(nx, ny, ery * 0.2, nx, ny, erx);
         grad.addColorStop(0, hexToRgba(linkColor, 0.55));
-        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        grad.addColorStop(1, hexToRgba(linkColor, 0));
         ctx.beginPath();
         ctx.ellipse(nx, ny, erx, ery, 0, 0, Math.PI * 2);
         ctx.fillStyle = grad;
@@ -2162,7 +2166,7 @@ function drawCometHeadOrb(
   const headGrad = ctx.createRadialGradient(x, y, 0, x, y, 22 * scaleFactor);
   headGrad.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
   headGrad.addColorStop(0.35, hexToRgba(color, 0.58));
-  headGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  headGrad.addColorStop(1, hexToRgba(color, 0));
   ctx.beginPath();
   ctx.arc(x, y, 22 * scaleFactor, 0, Math.PI * 2);
   ctx.fillStyle = headGrad;

@@ -85,6 +85,8 @@ fn render_freeze_segment_ffmpeg(
     freeze_sec: f64,
     pause_duration: f64,
     overlay_path: Option<&PathBuf>,
+    src_w: u32,
+    src_h: u32,
     out_w: u32,
     out_h: u32,
     camera_zoom: Option<[f64; 3]>,
@@ -92,20 +94,26 @@ fn render_freeze_segment_ffmpeg(
 ) -> Result<(), String> {
     let (vcodec, vflags) = detect_video_encoder();
     let zoom_vf = build_camera_zoom_vf(out_w, out_h, camera_zoom);
+    let (fit_w, fit_h, off_x, off_y) = fit_dimensions_in_box(src_w, src_h, out_w, out_h);
 
     let mut args = vec![
         "-y".into(),
+        "-accurate_seek".into(),
         "-ss".into(),
-        format!("{:.3}", freeze_sec),
+        format!("{:.3}", freeze_sec.max(0.0)),
         "-i".into(),
         input_path.to_string(),
     ];
 
     if let Some(op) = overlay_path {
         let fc = format!(
-            "[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1{zoom},tpad=stop_mode=clone:stop_duration={pd:.3}[bg];[1:v]scale={w}:{h}[fg];[bg][fg]overlay=0:0:shortest=1,fps=30,format=yuv420p[v]",
+            "[0:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,tpad=stop_mode=clone:stop_duration={pd:.3},fps=30,format=rgb24[bg];[1:v]scale={fw}:{fh}:flags=lanczos,format=rgba[fg];[bg][fg]overlay={ox}:{oy}:format=rgb:shortest=1{zoom},fps=30,format=yuv420p[v]",
+            fw = fit_w,
+            fh = fit_h,
             w = out_w,
             h = out_h,
+            ox = off_x,
+            oy = off_y,
             zoom = zoom_vf,
             pd = pause_duration
         );
@@ -127,9 +135,13 @@ fn render_freeze_segment_ffmpeg(
         ]);
     } else {
         let vf = format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1{zoom},tpad=stop_mode=clone:stop_duration={pd:.3},fps=30,format=yuv420p",
+            "trim=end_frame=1,setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,tpad=stop_mode=clone:stop_duration={pd:.3}{zoom},fps=30,format=yuv420p",
+            fw = fit_w,
+            fh = fit_h,
             w = out_w,
             h = out_h,
+            ox = off_x,
+            oy = off_y,
             zoom = zoom_vf,
             pd = pause_duration
         );
@@ -415,6 +427,19 @@ fn target_dimensions(target_height: Option<u32>) -> (u32, u32) {
     }
 }
 
+/// Fit source aspect ratio inside target canvas dimensions using even integer dimensions and symmetric letterbox offsets.
+fn fit_dimensions_in_box(src_w: u32, src_h: u32, box_w: u32, box_h: u32) -> (u32, u32, u32, u32) {
+    if src_w == 0 || src_h == 0 || box_w == 0 || box_h == 0 {
+        return (box_w, box_h, 0, 0);
+    }
+    let scale = (box_w as f64 / src_w as f64).min(box_h as f64 / src_h as f64);
+    let fw = ((((src_w as f64 * scale).round() as u32) / 2) * 2).clamp(2, box_w);
+    let fh = ((((src_h as f64 * scale).round() as u32) / 2) * 2).clamp(2, box_h);
+    let ox = (box_w.saturating_sub(fw)) / 2;
+    let oy = (box_h.saturating_sub(fh)) / 2;
+    (fw, fh, ox, oy)
+}
+
 fn build_camera_zoom_vf(out_w: u32, out_h: u32, camera_zoom: Option<[f64; 3]>) -> String {
     let Some([cx, cy, scale]) = camera_zoom else {
         return String::new();
@@ -570,9 +595,9 @@ fn build_norm_segment_args_with_speed(
     let speed = rate.clamp(0.25, 4.0);
     let has_speed_change = (speed - 1.0).abs() > 0.02;
     let pts_prefix = if has_speed_change {
-        format!("setpts={:.6}*PTS,", 1.0 / speed)
+        format!("setpts=(PTS-STARTPTS)*{:.6},", 1.0 / speed)
     } else {
-        String::new()
+        "setpts=PTS-STARTPTS,".to_string()
     };
     let vf = format!(
         "{pts}scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
@@ -583,6 +608,7 @@ fn build_norm_segment_args_with_speed(
 
     let mut args = vec![
         "-y".into(),
+        "-accurate_seek".into(),
         "-ss".into(),
         format!("{:.3}", start_sec.max(0.0)),
     ];
@@ -1230,6 +1256,8 @@ pub fn burn_telestration_clip_ffmpeg(
             stop.time,
             stop.duration,
             stop_ov_path.as_ref(),
+            info.width,
+            info.height,
             out_w,
             out_h,
             camera_zoom,
@@ -1631,6 +1659,7 @@ pub fn burn_animated_telestration_clip_ffmpeg(
 
     let info = probe_video_info(&input_path)?;
     let (out_w, out_h) = target_dimensions(target_height);
+    let (fit_w, fit_h, off_x, off_y) = fit_dimensions_in_box(info.width, info.height, out_w, out_h);
     let (vcodec, vflags) = detect_video_encoder();
 
     let now = SystemTime::now()
@@ -1650,10 +1679,9 @@ pub fn burn_animated_telestration_clip_ffmpeg(
 
     let mut anim_args = vec![
         "-y".into(),
+        "-accurate_seek".into(),
         "-ss".into(),
         format!("{:.3}", start_sec.max(0.0)),
-        "-t".into(),
-        format!("{:.3}", dur_total),
         "-i".into(),
         input_path.clone(),
         "-framerate".into(),
@@ -1670,9 +1698,14 @@ pub fn burn_animated_telestration_clip_ffmpeg(
         ]);
     }
     let anim_fc = format!(
-        "[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[bg];[1:v]scale={w}:{h},fps=30,format=rgba[fg];[bg][fg]overlay=0:0:eof_action=pass,format=yuv420p[v]",
+        "[0:v]trim=duration={dur:.3},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,fps=30,format=rgb24[bg];[1:v]setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,fps=30,format=rgba[fg];[bg][fg]overlay={ox}:{oy}:format=rgb:eof_action=pass,format=yuv420p[v]",
+        dur = dur_total,
+        fw = fit_w,
+        fh = fit_h,
         w = out_w,
-        h = out_h
+        h = out_h,
+        ox = off_x,
+        oy = off_y
     );
     anim_args.extend(["-filter_complex".into(), anim_fc, "-map".into(), "[v]".into()]);
     if info.has_audio {
@@ -1780,6 +1813,8 @@ pub fn burn_animated_telestration_clip_ffmpeg(
                 stop.time,
                 stop.duration,
                 freeze_overlay_path.as_ref(),
+                info.width,
+                info.height,
                 out_w,
                 out_h,
                 camera_zoom,
@@ -3441,5 +3476,12 @@ DirectShow audio devices
         assert!(anim_info.duration >= 0.4, "expected anim >= 0.4s, got {:.3}s", anim_info.duration);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_fit_dimensions_in_box_preserves_aspect_and_centering() {
+        assert_eq!(fit_dimensions_in_box(1920, 1080, 1280, 720), (1280, 720, 0, 0));
+        assert_eq!(fit_dimensions_in_box(1440, 1080, 1280, 720), (960, 720, 160, 0));
+        assert_eq!(fit_dimensions_in_box(1920, 800, 1280, 720), (1280, 532, 0, 94));
     }
 }

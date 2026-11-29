@@ -222,7 +222,16 @@
     }
     untrack(() => {
       const hasPresetSlides = projectStore.presentationSlides.length > 0;
-      commitSlides(hasPresetSlides ? [...projectStore.presentationSlides] : buildFilteredSlides(slides));
+      if (hasPresetSlides) {
+        const refreshed = projectStore.presentationSlides.map((s) => {
+          if (s.kind !== 'clip') return s;
+          const liveTag = resolveLiveTag(s.tag, s.matchId);
+          return { ...s, tag: liveTag, title: liveTag.title };
+        });
+        commitSlides(refreshed);
+      } else {
+        commitSlides(buildFilteredSlides(slides));
+      }
       currentSlideIdx = 0;
       liveStrokes = [];
       isDrawMode = false;
@@ -306,6 +315,8 @@
     window.addEventListener('resize', onResize);
     window.addEventListener('keydown', onKeyDown);
     document.addEventListener('fullscreenchange', onFsChange);
+    const resizeObs = stageBoxEl ? new ResizeObserver(() => { if (active) syncCanvases(); }) : null;
+    if (stageBoxEl && resizeObs) resizeObs.observe(stageBoxEl);
 
     const loop = () => {
       if (!active) return;
@@ -371,6 +382,7 @@
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('fullscreenchange', onFsChange);
+      resizeObs?.disconnect();
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   });
@@ -396,13 +408,42 @@
   function syncCanvases() {
     if (!stageBoxEl) return;
     const rect = stageBoxEl.getBoundingClientRect();
+    const cw = rect.width;
+    const ch = rect.height;
+    if (cw <= 0 || ch <= 0) return;
     const dpr = window.devicePixelRatio || 1;
-    for (const c of [telCanvasEl, penCanvasEl]) {
-      if (!c) continue;
-      c.width = Math.max(1, Math.round(rect.width * dpr));
-      c.height = Math.max(1, Math.round(rect.height * dpr));
-      c.style.width = `${rect.width}px`;
-      c.style.height = `${rect.height}px`;
+
+    if (telCanvasEl) {
+      let offsetX = 0;
+      let offsetY = 0;
+      let renderW = cw;
+      let renderH = ch;
+      if (currentSlide?.kind === 'clip' && videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        const containerAspect = cw / ch;
+        const videoAspect = videoEl.videoWidth / videoEl.videoHeight;
+        if (videoAspect > containerAspect) {
+          renderW = cw;
+          renderH = cw / videoAspect;
+          offsetY = (ch - renderH) / 2;
+        } else {
+          renderH = ch;
+          renderW = ch * videoAspect;
+          offsetX = (cw - renderW) / 2;
+        }
+      }
+      telCanvasEl.width = Math.max(1, Math.round(renderW * dpr));
+      telCanvasEl.height = Math.max(1, Math.round(renderH * dpr));
+      telCanvasEl.style.left = `${offsetX}px`;
+      telCanvasEl.style.top = `${offsetY}px`;
+      telCanvasEl.style.width = `${renderW}px`;
+      telCanvasEl.style.height = `${renderH}px`;
+    }
+
+    if (penCanvasEl) {
+      penCanvasEl.width = Math.max(1, Math.round(cw * dpr));
+      penCanvasEl.height = Math.max(1, Math.round(ch * dpr));
+      penCanvasEl.style.width = `${cw}px`;
+      penCanvasEl.style.height = `${ch}px`;
     }
   }
 
@@ -429,6 +470,8 @@
           subtitleText: liveTag.voiceoverTranscript,
           subtitleCues: liveTag.subtitleCues,
           burnSubtitle: liveTag.burnSubtitle,
+          isPaused: !isPlaying && !isFreezing,
+          isRealtimePlayback: isPlaying,
           animElapsedSec: isFreezing
             ? Math.max(
                 0.05,
@@ -1172,6 +1215,7 @@
               src={activeSlideVideoSrc}
               crossorigin="anonymous"
               class="presenter-video"
+              onloadedmetadata={syncCanvases}
               onclick={togglePlayPause}
             ></video>
           {:else}
@@ -1730,7 +1774,8 @@
 
   .tel-overlay-canvas {
     position: absolute;
-    inset: 0;
+    top: 0;
+    left: 0;
     pointer-events: none;
     z-index: 10;
   }

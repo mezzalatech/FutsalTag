@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { invoke, convertFileSrc } from "@tauri-apps/api/core";
   import {
     projectStore,
@@ -43,7 +43,10 @@
   } from "lucide-svelte";
   import { exportInteractiveHtmlStatsReport } from "$lib/export/htmlStatsReport";
   import CloudExportModal from "$lib/components/CloudExportModal.svelte";
-  import { renderDrawingsToDataUrl } from "$lib/export/telestrationRenderer";
+  import {
+    renderDrawingsToCanvas,
+    renderDrawingsToDataUrl,
+  } from "$lib/export/telestrationRenderer";
   import {
     renderClipTitleCardDataUrl,
     renderTitleSlideDataUrl,
@@ -91,6 +94,18 @@
   );
   let isPlayingPresentation = $state(false);
   let presentationVideoEl = $state<HTMLVideoElement | null>(null);
+  let presentationFrameEl = $state<HTMLDivElement | null>(null);
+  let presentationTelCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let isPreviewFreezing = $state(false);
+  let previewFreezeRemaining = $state(0);
+  let previewFreezeDuration = $state(3);
+  let previewFreezeStartedMs = 0;
+  let isPreviewReplayPass = $state(false);
+  let previewFreezeTimer: ReturnType<typeof setInterval> | null = null;
+  let previewVoiceAudio: HTMLAudioElement | null = null;
+  let previewVoicePlayedKey = "";
+  let previewTriggeredStopIds = new Set<string>();
+  let lastSyncedPreviewKey = "";
   let xmlImportInputEl = $state<HTMLInputElement | undefined>(undefined);
   let wmLogoInputEl = $state<HTMLInputElement | undefined>(undefined);
   let deckImageInputEl = $state<HTMLInputElement | undefined>(undefined);
@@ -344,18 +359,215 @@
     }
   });
 
+  function cleanupPreviewMedia() {
+    if (previewFreezeTimer) {
+      clearInterval(previewFreezeTimer);
+      previewFreezeTimer = null;
+    }
+    if (previewVoiceAudio) {
+      previewVoiceAudio.pause();
+      previewVoiceAudio = null;
+    }
+    isPreviewFreezing = false;
+    previewFreezeRemaining = 0;
+    previewFreezeStartedMs = 0;
+    isPreviewReplayPass = false;
+  }
+
+  function syncPresentationCanvasSize() {
+    if (!presentationFrameEl || !presentationTelCanvasEl) return;
+    const cw = presentationFrameEl.clientWidth;
+    const ch = presentationFrameEl.clientHeight;
+    if (cw <= 0 || ch <= 0) return;
+
+    let offsetX = 0;
+    let offsetY = 0;
+    let renderW = cw;
+    let renderH = ch;
+
+    if (
+      presentationVideoEl &&
+      presentationVideoEl.videoWidth > 0 &&
+      presentationVideoEl.videoHeight > 0
+    ) {
+      const containerAspect = cw / ch;
+      const videoAspect =
+        presentationVideoEl.videoWidth / presentationVideoEl.videoHeight;
+      if (videoAspect > containerAspect) {
+        renderW = cw;
+        renderH = cw / videoAspect;
+        offsetY = (ch - renderH) / 2;
+      } else {
+        renderH = ch;
+        renderW = ch * videoAspect;
+        offsetX = (cw - renderW) / 2;
+      }
+    }
+
+    const dpr = window.devicePixelRatio || 1;
+    presentationTelCanvasEl.width = Math.max(1, Math.round(renderW * dpr));
+    presentationTelCanvasEl.height = Math.max(1, Math.round(renderH * dpr));
+    presentationTelCanvasEl.style.left = `${offsetX}px`;
+    presentationTelCanvasEl.style.top = `${offsetY}px`;
+    presentationTelCanvasEl.style.width = `${renderW}px`;
+    presentationTelCanvasEl.style.height = `${renderH}px`;
+  }
+
+  function drawPresentationOverlay() {
+    if (!presentationTelCanvasEl) return;
+    const ctx = presentationTelCanvasEl.getContext("2d");
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = presentationTelCanvasEl.width / dpr;
+    const h = presentationTelCanvasEl.height / dpr;
+
+    ctx.save();
+    ctx.clearRect(0, 0, presentationTelCanvasEl.width, presentationTelCanvasEl.height);
+    ctx.scale(dpr, dpr);
+
+    const clip = activePreviewClip;
+    if (
+      clip &&
+      clip.useTelestration &&
+      !isPreviewReplayPass &&
+      clip.tag.drawings &&
+      clip.tag.drawings.length > 0
+    ) {
+      const ct = presentationVideoEl
+        ? presentationVideoEl.currentTime
+        : clip.tag.startTime;
+      renderDrawingsToCanvas(ctx, clip.tag.drawings, w, h, ct, {
+        videoEl: presentationVideoEl,
+        chromaConfig: clip.chromaFloorConfig ?? projectStore.chromaFloorConfig,
+        clipStartTime: clip.tag.startTime,
+        clipEndTime: clip.tag.endTime,
+        subtitleText: clip.tag.voiceoverTranscript,
+        subtitleCues: clip.tag.subtitleCues,
+        burnSubtitle: clip.tag.burnSubtitle,
+        isPaused: !isPlayingPresentation && !isPreviewFreezing,
+        isRealtimePlayback: isPlayingPresentation,
+        animElapsedSec: isPreviewFreezing
+          ? Math.max(
+              0.05,
+              previewFreezeStartedMs > 0
+                ? (performance.now() - previewFreezeStartedMs) / 1000
+                : previewFreezeDuration - previewFreezeRemaining,
+            )
+          : undefined,
+      });
+    }
+    ctx.restore();
+  }
+
+  function playPreviewVoiceover(clip: ResolvedPlaylistClip) {
+    if (!clip.useTelestration || !clip.tag.voiceoverAudioBase64) return;
+    if (previewVoicePlayedKey === clip.key) return;
+    previewVoicePlayedKey = clip.key;
+    try {
+      previewVoiceAudio = new Audio(clip.tag.voiceoverAudioBase64);
+      previewVoiceAudio.play().catch(() => {});
+    } catch {
+      previewVoiceAudio = null;
+    }
+  }
+
+  function resumePreviewFromFreeze() {
+    if (previewFreezeTimer) {
+      clearInterval(previewFreezeTimer);
+      previewFreezeTimer = null;
+    }
+    isPreviewFreezing = false;
+    previewFreezeStartedMs = 0;
+    if (presentationVideoEl) {
+      presentationVideoEl.play().catch(() => {});
+      isPlayingPresentation = true;
+    }
+  }
+
+  $effect(() => {
+    const clip = activePreviewClip;
+    const frameEl = presentationFrameEl;
+    const canvasEl = presentationTelCanvasEl;
+    if (!clip || !frameEl || !canvasEl) return;
+
+    let active = true;
+    let rafId: number | null = null;
+
+    if (clip.key !== lastSyncedPreviewKey) {
+      lastSyncedPreviewKey = clip.key;
+      untrack(() => {
+        cleanupPreviewMedia();
+        previewTriggeredStopIds.clear();
+        previewVoicePlayedKey = "";
+        if (presentationVideoEl && !isPlayingPresentation) {
+          const seekStart = () => {
+            if (!presentationVideoEl) return;
+            presentationVideoEl.currentTime = clip.tag.startTime;
+            syncPresentationCanvasSize();
+            drawPresentationOverlay();
+          };
+          if (presentationVideoEl.readyState < 1) {
+            presentationVideoEl.addEventListener("loadedmetadata", seekStart, {
+              once: true,
+            });
+          } else {
+            seekStart();
+          }
+        }
+      });
+    }
+
+    syncPresentationCanvasSize();
+    const ro = new ResizeObserver(() => {
+      if (active) syncPresentationCanvasSize();
+    });
+    ro.observe(frameEl);
+
+    const loop = () => {
+      if (!active) return;
+      drawPresentationOverlay();
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+
+    return () => {
+      active = false;
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  });
+
+  $effect(() => {
+    return () => {
+      cleanupPreviewMedia();
+    };
+  });
+
   async function playPresentationItem(idx: number) {
     if (filteredClips.length === 0 || idx < 0 || idx >= filteredClips.length)
       return;
+    cleanupPreviewMedia();
+    previewTriggeredStopIds.clear();
+    previewVoicePlayedKey = "";
     selectedItemIndex = idx;
     const clip = filteredClips[idx];
+    lastSyncedPreviewKey = clip.key;
     await tick();
+    syncPresentationCanvasSize();
     if (!presentationVideoEl) return;
     const seekAndPlay = () => {
       if (!presentationVideoEl) return;
+      syncPresentationCanvasSize();
       presentationVideoEl.currentTime = clip.tag.startTime;
+      presentationVideoEl.playbackRate = 1.0;
       presentationVideoEl.play().catch(() => {});
       isPlayingPresentation = true;
+      const stops = clip.useTelestration
+        ? getEffectiveFreezeStopsForTag(clip.tag, clip.tag.pauseDuration ?? 3.0)
+        : [];
+      if (stops.length === 0) {
+        playPreviewVoiceover(clip);
+      }
     };
     if (presentationVideoEl.readyState < 1) {
       presentationVideoEl.addEventListener("loadedmetadata", seekAndPlay, {
@@ -382,7 +594,7 @@
 
     const ct = presentationVideoEl.currentTime;
     const speedSegs = getEffectiveSpeedSegmentsForTag(clip.tag);
-    if (speedSegs.length > 0 && !presentationVideoEl.paused) {
+    if (speedSegs.length > 0 && !presentationVideoEl.paused && !isPreviewFreezing) {
       const hit = speedSegs.find((s) => ct >= s.startTime && ct < s.endTime);
       const nextRate = hit ? hit.rate : 1.0;
       if (Math.abs(presentationVideoEl.playbackRate - nextRate) > 0.01) {
@@ -392,8 +604,55 @@
       presentationVideoEl.playbackRate = 1.0;
     }
 
-    if (ct >= clip.tag.endTime) {
+    if (
+      clip.useTelestration &&
+      !isPreviewFreezing &&
+      !isPreviewReplayPass &&
+      !presentationVideoEl.paused &&
+      clip.tag.drawings &&
+      clip.tag.drawings.length > 0
+    ) {
+      const stops = getEffectiveFreezeStopsForTag(
+        clip.tag,
+        clip.tag.pauseDuration ?? 3.0,
+      );
+      const hitStop = stops.find(
+        (s) =>
+          !previewTriggeredStopIds.has(s.id) &&
+          s.time >= clip.tag.startTime - 0.1 &&
+          s.time <= clip.tag.endTime + 0.1 &&
+          ct >= s.time &&
+          ct < s.time + 0.35,
+      );
+      if (hitStop) {
+        previewTriggeredStopIds.add(hitStop.id);
+        presentationVideoEl.pause();
+        presentationVideoEl.currentTime = hitStop.time;
+        isPlayingPresentation = false;
+        isPreviewFreezing = true;
+        previewFreezeDuration = Math.max(0.2, hitStop.duration);
+        previewFreezeRemaining = previewFreezeDuration;
+        previewFreezeStartedMs = performance.now();
+        playPreviewVoiceover(clip);
+        if (previewFreezeTimer) clearInterval(previewFreezeTimer);
+        previewFreezeTimer = setInterval(() => {
+          previewFreezeRemaining -= 0.1;
+          if (previewFreezeRemaining <= 0) {
+            resumePreviewFromFreeze();
+          }
+        }, 100);
+        return;
+      }
+    }
+
+    if (!isPreviewFreezing && ct >= clip.tag.endTime) {
       presentationVideoEl.playbackRate = 1.0;
+      if (clip.useTelestration && clip.tag.appendCleanReplay && !isPreviewReplayPass) {
+        isPreviewReplayPass = true;
+        presentationVideoEl.currentTime = clip.tag.startTime;
+        return;
+      }
+      isPreviewReplayPass = false;
       if (selectedItemIndex + 1 < filteredClips.length) {
         playPresentationItem(selectedItemIndex + 1);
       } else {
@@ -599,11 +858,8 @@
             const seqSep =
               tempDir.endsWith("/") || tempDir.endsWith("\\") ? "" : "/";
             const seqDir = `${tempDir}${seqSep}futsaltag_pl_anim_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            const overlayFps = 12;
-            const totalFrames = Math.max(
-              2,
-              Math.min(240, Math.ceil(clipDur * overlayFps)),
-            );
+            const overlayFps = clipDur <= 15 ? 15 : 12;
+            const totalFrames = Math.max(2, Math.ceil(clipDur * overlayFps));
             try {
               for (let fi = 0; fi < totalFrames; fi++) {
                 const t = Math.min(
@@ -1275,15 +1531,27 @@
           {/if}
         </div>
 
-        <div class="video-frame">
+        <div class="video-frame" bind:this={presentationFrameEl}>
           {#if activePreviewSrc}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video
               bind:this={presentationVideoEl}
               src={activePreviewSrc}
+              crossorigin="anonymous"
               class="pres-video"
+              onloadedmetadata={syncPresentationCanvasSize}
               ontimeupdate={handlePresentationTimeUpdate}
             ></video>
+            <canvas bind:this={presentationTelCanvasEl} class="pres-tel-canvas"></canvas>
+            {#if isPreviewFreezing}
+              <div class="pres-hud-pill">
+                <span>JEDA ANALISIS · {Math.max(0, previewFreezeRemaining).toFixed(1)}s</span>
+              </div>
+            {:else if isPreviewReplayPass}
+              <div class="pres-hud-pill replay">
+                <span>REPLAY BERSIH (1x)</span>
+              </div>
+            {/if}
           {:else}
             <div class="mock-pres-screen">
               <Film size={36} />
@@ -1299,7 +1567,9 @@
           <button
             class="btn-pres-play"
             onclick={() => {
-              if (isPlayingPresentation && presentationVideoEl) {
+              if (isPreviewFreezing) {
+                resumePreviewFromFreeze();
+              } else if (isPlayingPresentation && presentationVideoEl) {
                 presentationVideoEl.pause();
                 isPlayingPresentation = false;
               } else {
@@ -2260,6 +2530,8 @@
   }
 
   .video-frame {
+    position: relative;
+    overflow: hidden;
     height: 240px;
     background-color: #000000;
     display: flex;
@@ -2271,6 +2543,33 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+
+  .pres-tel-canvas {
+    position: absolute;
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  .pres-hud-pill {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    background: rgba(8, 22, 42, 0.9);
+    border: 1px solid #38bdf8;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 11px;
+    font-weight: 800;
+    color: #38bdf8;
+    pointer-events: none;
+  }
+
+  .pres-hud-pill.replay {
+    border-color: #22c55e;
+    color: #4ade80;
   }
 
   .mock-pres-screen {

@@ -209,7 +209,7 @@ export function seekVideoElementSafe(video: HTMLVideoElement, time: number): Pro
 function seekVideoSafe(video: HTMLVideoElement, time: number): Promise<void> {
   return new Promise((resolve) => {
     const clamped = Math.max(0, Math.min(time, video.duration || time));
-    if (Math.abs(video.currentTime - clamped) < 0.008) {
+    if (Math.abs(video.currentTime - clamped) < 0.008 && video.readyState >= 2) {
       resolve();
       return;
     }
@@ -217,11 +217,19 @@ function seekVideoSafe(video: HTMLVideoElement, time: number): Promise<void> {
     const finish = () => {
       if (done) return;
       done = true;
-      video.removeEventListener('seeked', finish);
+      video.removeEventListener('seeked', onSeeked);
+      clearTimeout(timer);
       resolve();
     };
-    video.addEventListener('seeked', finish);
-    setTimeout(finish, 400); // Safety timeout so seek never hangs
+    const onSeeked = () => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => finish());
+      } else {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, 800);
+    video.addEventListener('seeked', onSeeked);
     video.currentTime = clamped;
   });
 }

@@ -162,6 +162,18 @@ export interface SinglePlayerTrackResult {
   anchor_box: DetectedPlayerBox | null;
 }
 
+function assertLocalTauriVideoPath(inputPath: string | null, featureName: string): string {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+    throw new Error(`${featureName} memerlukan mode aplikasi desktop Tauri.`);
+  }
+  if (!inputPath || (!inputPath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(inputPath))) {
+    throw new Error(
+      'Path file video absolut tidak ditemukan. Buka video melalui Hub Proyek.'
+    );
+  }
+  return inputPath;
+}
+
 export async function trackSinglePlayerOnnx(params: {
   inputPath: string | null;
   startTime: number;
@@ -175,20 +187,10 @@ export async function trackSinglePlayerOnnx(params: {
   direction?: 'both' | 'forward';
   fps?: number;
 }): Promise<SinglePlayerTrackResult> {
-  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
-    throw new Error('Tracking AI ONNX memerlukan mode aplikasi desktop Tauri.');
-  }
-  if (
-    !params.inputPath ||
-    (!params.inputPath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(params.inputPath))
-  ) {
-    throw new Error(
-      'Path file video absolut tidak ditemukan. Buka video melalui Hub Proyek.'
-    );
-  }
+  const validPath = assertLocalTauriVideoPath(params.inputPath, 'Tracking AI ONNX');
 
   return invoke<SinglePlayerTrackResult>('track_single_player_onnx', {
-    inputPath: params.inputPath,
+    inputPath: validPath,
     startSec: Math.max(0, params.startTime),
     endSec: Math.max(params.startTime + 0.3, params.endTime),
     anchorSec: Math.max(params.startTime, Math.min(params.endTime, params.anchorTime)),
@@ -198,7 +200,49 @@ export async function trackSinglePlayerOnnx(params: {
     anchorH: params.anchorH ?? null,
     anchorMode: params.anchorMode ?? 'foot',
     direction: params.direction ?? 'both',
-    fps: params.fps ?? 15,
+    fps: params.fps ?? 12,
+  });
+}
+
+export interface MultiPointTrackResult {
+  tracks: {
+    index: number;
+    keyframes: TrackingKeyframe[];
+    matched_ai_frames: number;
+    fallback_frames: number;
+  }[];
+  frames_processed: number;
+  engine_info: string;
+}
+
+export async function trackMultiPointsOnnx(params: {
+  inputPath: string | null;
+  startTime: number;
+  endTime: number;
+  anchorTime: number;
+  anchors: { x: number; y: number; w?: number; h?: number }[];
+  anchorMode?: 'foot' | 'center';
+  direction?: 'both' | 'forward';
+  fps?: number;
+  allowFloorAnchor?: boolean;
+}): Promise<MultiPointTrackResult> {
+  const validPath = assertLocalTauriVideoPath(params.inputPath, 'Multi-Point Tracking AI ONNX');
+
+  return invoke<MultiPointTrackResult>('track_multi_points_onnx', {
+    inputPath: validPath,
+    startSec: Math.max(0, params.startTime),
+    endSec: Math.max(params.startTime + 0.3, params.endTime),
+    anchorSec: Math.max(params.startTime, Math.min(params.endTime, params.anchorTime)),
+    anchors: params.anchors.map((a) => ({
+      x: a.x,
+      y: a.y,
+      w: a.w ?? null,
+      h: a.h ?? null,
+    })),
+    anchorMode: params.anchorMode ?? 'foot',
+    direction: params.direction ?? 'both',
+    fps: params.fps,
+    allowFloorAnchor: params.allowFloorAnchor ?? false,
   });
 }
 
@@ -210,20 +254,10 @@ export async function trackGuidedAnchorsOnnx(params: {
   anchorMode?: 'foot' | 'center';
   fps?: number;
 }): Promise<SinglePlayerTrackResult> {
-  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
-    throw new Error('Guided Tracking AI ONNX memerlukan mode aplikasi desktop Tauri.');
-  }
-  if (
-    !params.inputPath ||
-    (!params.inputPath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(params.inputPath))
-  ) {
-    throw new Error(
-      'Path file video absolut tidak ditemukan. Buka video melalui Hub Proyek.'
-    );
-  }
+  const validPath = assertLocalTauriVideoPath(params.inputPath, 'Guided Tracking AI ONNX');
 
   return invoke<SinglePlayerTrackResult>('track_guided_anchors_onnx', {
-    inputPath: params.inputPath,
+    inputPath: validPath,
     startSec: Math.max(0, params.startTime),
     endSec: Math.max(params.startTime + 0.3, params.endTime),
     anchors: params.anchors.map((a) => ({

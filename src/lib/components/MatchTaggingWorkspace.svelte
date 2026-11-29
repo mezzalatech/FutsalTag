@@ -2459,31 +2459,38 @@
 
   function setInPoint() {
     inPoint = currentTime;
+    showVideoOsd("IN", formatTime(currentTime), "Awal Klip", "sky");
+    notifyUser(`IN ditandai (${formatTime(currentTime)}) — tekan O untuk membuat Tag Kosong`);
   }
 
   function setOutPoint() {
     outPoint = currentTime;
     if (inPoint !== null && outPoint > inPoint) {
+      const start = Number(inPoint.toFixed(2));
+      const end = Number(outPoint.toFixed(2));
       const newTag: VideoTagEvent = {
         id: `tag-${Date.now()}`,
-        title: `Klip Manual (${formatTime(inPoint)} - ${formatTime(outPoint)})`,
-        category: "Transition Attack",
-        startTime: Number(inPoint.toFixed(2)),
-        endTime: Number(outPoint.toFixed(2)),
-        color: "#38bdf8",
+        title: `Tag Kosong (${formatTime(start)} - ${formatTime(end)})`,
+        category: "Tag Kosong" as TagCategory,
+        startTime: start,
+        endTime: end,
+        color: "#64748b",
         playerLabel: activeSelectedPlayer,
         playersInvolved: [activeSelectedPlayer],
         teamSide: activeTeamSide,
-        outcomeLabel: "Gol / Sukses",
-        rating: "⭐⭐⭐ Bagus",
         pauseDuration: 3.0,
         drawings: [],
       };
       projectStore.addTag(newTag);
       selectedClipId = newTag.id;
+      selectedClipIds = [newTag.id];
       inPoint = null;
       outPoint = null;
-      notifyUser(`Klip Manual Disimpan (${activeSelectedPlayer})`);
+      showVideoOsd("OUT", formatTime(end), "Tag Kosong", "emerald");
+      notifyUser(`Tag Kosong dibuat (${formatTime(start)} - ${formatTime(end)})`);
+    } else if (inPoint === null) {
+      showVideoOsd("OUT", formatTime(currentTime), "Tekan I dahulu", "amber");
+      notifyUser("Titik OUT ditandai. Tekan I untuk awal klip.");
     }
   }
 
@@ -2509,12 +2516,12 @@
       ? primaryActiveContinuous.name
       : targetExistingClip
         ? targetExistingClip.category
-        : firstBoardCat?.name || "Transition Attack";
+        : firstBoardCat?.name || "Tag Kosong";
     const resolvedColor = primaryActiveContinuous
       ? primaryActiveContinuous.color
       : targetExistingClip
         ? targetExistingClip.color
-        : firstBoardCat?.color || "#38bdf8";
+        : firstBoardCat?.color || "#64748b";
     const resolvedBtnId = primaryActiveContinuous
       ? primaryActiveContinuous.buttonId
       : targetExistingClip?.boardButtonId || firstBoardCat?.id;

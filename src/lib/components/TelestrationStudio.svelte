@@ -28,6 +28,7 @@
     detectPlayersInFrameOnnx,
     bindElementPointsToTracks,
     trackSinglePlayerOnnx,
+    trackMultiPointsOnnx,
     trackGuidedAnchorsOnnx,
     checkSegModelStatus,
     segmentPlayersInFrameOnnx,
@@ -51,6 +52,7 @@
   import {
     renderDrawingsToDataUrl,
     renderDrawingsToCanvas,
+    renderInProgressDraftPreview,
     sampleFloorRgbFromVideo,
     isFloorElType,
   } from "$lib/export/telestrationRenderer";
@@ -144,6 +146,19 @@
   let activeColor = $state("#00f0ff");
   let drawings = $state<DrawingElement[]>([]);
   let inProgressDrawing = $state<DrawingElement | null>(null);
+  let draftCursorPt = $state<Point2D | null>(null);
+  let isTwoPointClickArmed = $state(false);
+  let lastActiveTool: DrawingToolType = "spotlight-3d";
+  $effect(() => {
+    const t = activeTool;
+    if (t !== lastActiveTool) {
+      lastActiveTool = t;
+      inProgressDrawing = null;
+      draftCursorPt = null;
+      isTwoPointClickArmed = false;
+      inProgressMatchedBoxes.clear();
+    }
+  });
   let pauseDuration = $state(3.0); // default freeze duration in seconds
   let freezeTime = $state(0); // legacy single freeze timestamp
   let freezeStops = $state<FreezeStop[]>([]);
@@ -313,8 +328,10 @@
   let isMultiTracking = $state(false);
   let isSingleTracking = $state(false);
   let isMultiPointTracking = $state(false);
+  let autoTrackOnClick = $state(true);
   let singleTrackProgress = $state(0);
-  let trackAbortController: AbortController | null = null;
+  let singleTrackAbortController: AbortController | null = null;
+  let multiTrackAbortController: AbortController | null = null;
   let aiEngineLabel = $state<string>("ONNX YOLOX-Nano");
   let detectedTracks = $state<MultiPlayerTrack[]>([]);
   let isSamplingFloor = $state(false);
@@ -529,6 +546,8 @@
     triggeredStopIds.clear();
     selectedElementId = null;
     inProgressDrawing = null;
+    draftCursorPt = null;
+    isTwoPointClickArmed = false;
     isPlayerPickMode = false;
     detectedFrameBoxes = [];
     hoveredPlayerBoxIdx = null;
@@ -620,12 +639,23 @@
         finishInProgressMultiPoint();
       } else if (e.key === "Escape") {
         inProgressDrawing = null;
+        draftCursorPt = null;
+        isTwoPointClickArmed = false;
         inProgressMatchedBoxes.clear();
         isLiveFollowDrag = false;
         isHoldingLiveFollow = false;
         if (videoEl) {
           videoEl.playbackRate = 1.0;
         }
+      } else if (
+        !isTyping &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "z"
+      ) {
+        e.preventDefault();
+        undoLastDrawing();
       } else if (
         !isTyping &&
         !e.ctrlKey &&
@@ -635,6 +665,11 @@
         if (e.code === "Space" || e.key === " ") {
           e.preventDefault();
           togglePlay();
+        } else if (e.key === "Delete" || e.key === "Backspace") {
+          if (selectedElementId) {
+            e.preventDefault();
+            deleteSelectedElement();
+          }
         } else if (e.key === "f" || e.key === "F") {
           e.preventDefault();
           addFreezeStopAtPlayhead();
@@ -658,21 +693,25 @@
     }
 
     return () => {
+      handleSave(true);
       window.removeEventListener("resize", syncCanvasSize);
       window.removeEventListener("keydown", onKeyDown);
       resizeObserver?.disconnect();
       if (freezeInterval) clearInterval(freezeInterval);
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (videoEl) videoEl.playbackRate = 1.0;
-      trackAbortController?.abort();
+      singleTrackAbortController?.abort();
+      multiTrackAbortController?.abort();
     };
   });
 
   onDestroy(() => {
+    handleSave(true);
     if (freezeInterval) clearInterval(freezeInterval);
     if (rafId !== null) cancelAnimationFrame(rafId);
     if (videoEl) videoEl.playbackRate = 1.0;
-    trackAbortController?.abort();
+    singleTrackAbortController?.abort();
+    multiTrackAbortController?.abort();
   });
 
   function syncCanvasSize() {
@@ -949,15 +988,18 @@
   function getNewElementTimeRange(): { timeStart: number; timeEnd: number } {
     if (activeClip) {
       const end = Math.max(activeClip.startTime + 0.2, activeClip.endTime);
+      // Floor to 0.01s so timeStart never rounds ahead of currentTime when paused
+      const flooredNow = Math.floor(currentTime * 100) / 100;
       const start = Math.max(
         activeClip.startTime,
-        Math.min(end - 0.2, Number(currentTime.toFixed(2))),
+        Math.min(end - 0.2, Number(flooredNow.toFixed(2))),
       );
       return { timeStart: start, timeEnd: end };
     }
+    const flooredNow = Math.floor(currentTime * 100) / 100;
     return {
-      timeStart: Number(currentTime.toFixed(2)),
-      timeEnd: Number((currentTime + 5).toFixed(2)),
+      timeStart: Number(flooredNow.toFixed(2)),
+      timeEnd: Number((flooredNow + 5).toFixed(2)),
     };
   }
 
@@ -1043,9 +1085,23 @@
     const w = canvasEl.width / dpr;
     const h = canvasEl.height / dpr;
 
-    const allToRender = inProgressDrawing
-      ? [...drawings, inProgressDrawing]
-      : drawings;
+    const previewTwoPointEl =
+      inProgressDrawing &&
+      isTwoPointTool(inProgressDrawing.type) &&
+      inProgressDrawing.type !== "distance-line" &&
+      inProgressDrawing.points.length >= 1 &&
+      draftCursorPt
+        ? {
+            ...inProgressDrawing,
+            points: [inProgressDrawing.points[0], draftCursorPt],
+          }
+        : null;
+    const allToRender =
+      inProgressDrawing?.type === "freehand"
+        ? [...drawings, inProgressDrawing]
+        : previewTwoPointEl
+          ? [...drawings, previewTwoPointEl]
+          : drawings;
     const listWithBlend = isFloorBlend
       ? allToRender.map((d) => ({
           ...d,
@@ -1079,11 +1135,27 @@
         : undefined,
       selectedElementId,
       activeTool,
+      isPaused: !isPlaying && !isPreviewing,
       subtitleText: voiceoverTranscript,
       subtitleCues,
       burnSubtitle,
       trackedEntities: detectedTracks,
     });
+
+    if (
+      inProgressDrawing &&
+      (isMultiPointTool(inProgressDrawing.type) ||
+        inProgressDrawing.type === "distance-line")
+    ) {
+      renderInProgressDraftPreview(
+        ctx,
+        inProgressDrawing,
+        draftCursorPt,
+        w,
+        h,
+        isPitchCalibrated ? homographyResult : null,
+      );
+    }
 
     // Render 3D court homography calibration grid if active
     if (isPitchCalibrated) {
@@ -1278,24 +1350,89 @@
     };
   }
 
+  function isMultiPointTool(tool: DrawingToolType): boolean {
+    return (
+      tool === "compactness-hull" ||
+      tool === "pressing-zone" ||
+      tool === "player-link" ||
+      tool === "angle-tool"
+    );
+  }
+
+  function isTwoPointTool(tool: DrawingToolType): boolean {
+    return (
+      tool === "distance-line" ||
+      tool === "pass-arrow" ||
+      tool === "run-arrow" ||
+      tool === "dribble-arrow" ||
+      tool === "curved-arrow" ||
+      tool === "parabolic-arrow" ||
+      tool === "wall-barrier" ||
+      tool === "vision-cone"
+    );
+  }
+
+  function applyDefaultCurveControl(el: DrawingElement) {
+    if (el.type !== "curved-arrow" || el.points.length < 2) return;
+    const p0 = el.points[0];
+    const p2 = el.points[1];
+    const mx = (p0.x + p2.x) / 2;
+    const my = (p0.y + p2.y) / 2;
+    const dx = p2.x - p0.x;
+    const dy = p2.y - p0.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const offset = (el.curveOffset || -0.28) * len;
+    el.controlPoint = { x: mx + nx * offset, y: my + ny * offset };
+  }
+
+  function commitCompletedDrawing(
+    created: DrawingElement,
+    boxesSnap: Map<number, DetectedPlayerBox>,
+  ) {
+    if (
+      autoTrackOnClick &&
+      SINGLE_PLAYER_TOOLS.includes(created.type) &&
+      created.points.length >= 1 &&
+      !created.keyframes?.length
+    ) {
+      const anchor = created.points[0];
+      const pinTime = parseFloat(currentTime.toFixed(3));
+      created.keyframes = [{ time: pinTime, x: anchor.x, y: anchor.y }];
+      created.manualPins = [{ time: pinTime, x: anchor.x, y: anchor.y }];
+      created.isTracking = true;
+    }
+
+    drawings = [...drawings, created];
+    selectedElementId = created.id;
+    rightPanelTab = "elements";
+    inProgressDrawing = null;
+    draftCursorPt = null;
+    isTwoPointClickArmed = false;
+
+    if (
+      created.type === "player-link" ||
+      created.type === "compactness-hull" ||
+      created.type === "pressing-zone" ||
+      created.type === "distance-line"
+    ) {
+      if (boxesSnap.size > 0 || autoTrackOnClick) {
+        trackElementPointsAutomated(created, currentTime, boxesSnap);
+      }
+    } else if (autoTrackOnClick && SINGLE_PLAYER_TOOLS.includes(created.type)) {
+      trackElementBidirectional(created, currentTime, boxesSnap.get(0));
+    }
+  }
+
   function finishInProgressMultiPoint() {
     if (!inProgressDrawing) return;
     const minPts = inProgressDrawing.type === "player-link" ? 2 : 3;
     if (inProgressDrawing.points.length >= minPts) {
-      const created = { ...inProgressDrawing };
+      const created = { ...inProgressDrawing, points: [...inProgressDrawing.points] };
       const boxesSnap = new Map(inProgressMatchedBoxes);
       inProgressMatchedBoxes.clear();
-      drawings = [...drawings, created];
-      selectedElementId = created.id;
-      rightPanelTab = "elements";
-      inProgressDrawing = null;
-      if (
-        created.type === "player-link" ||
-        created.type === "compactness-hull" ||
-        boxesSnap.size > 0
-      ) {
-        trackElementPointsAutomated(created, currentTime, boxesSnap);
-      }
+      commitCompletedDrawing(created, boxesSnap);
     } else {
       exportNotice = `Tambahkan minimal ${minPts} titik terlebih dahulu.`;
       setTimeout(() => (exportNotice = null), 2500);
@@ -1446,26 +1583,19 @@
           });
         }
         const pinTime = parseFloat(currentTime.toFixed(3));
+        const shouldTrackNow = autoTrackOnClick;
         const newEl: DrawingElement = {
           id: `el-ai-${Date.now()}`,
           type: activeTool,
           color: activeColor,
           points: pts,
-          keyframes: [
-            {
-              time: pinTime,
-              x: anchor.x,
-              y: anchor.y,
-            },
-          ],
-          manualPins: [
-            {
-              time: pinTime,
-              x: anchor.x,
-              y: anchor.y,
-            },
-          ],
-          isTracking: true,
+          keyframes: shouldTrackNow
+            ? [{ time: pinTime, x: anchor.x, y: anchor.y }]
+            : undefined,
+          manualPins: shouldTrackNow
+            ? [{ time: pinTime, x: anchor.x, y: anchor.y }]
+            : undefined,
+          isTracking: shouldTrackNow,
           ...getNewElementTimeRange(),
           isChromaFloor: isFloorBlend || isFloorElType(activeTool),
           animationStyle: "none",
@@ -1481,7 +1611,9 @@
         selectedElementId = newEl.id;
         rightPanelTab = "elements";
         hoveredPlayerBoxIdx = null;
-        trackElementBidirectional(newEl, currentTime, hit?.box);
+        if (shouldTrackNow) {
+          trackElementBidirectional(newEl, currentTime, hit?.box);
+        }
         return;
       }
 
@@ -1591,17 +1723,22 @@
       return;
     }
 
-    // Creating new multi-point element (Hull, Pressing Zone, Player Link, or 3-point Angle Tool)
-    if (
-      activeTool === "compactness-hull" ||
-      activeTool === "pressing-zone" ||
-      activeTool === "player-link" ||
-      activeTool === "angle-tool"
-    ) {
+    // Creating or finishing multi-point element (Hull, Pressing Zone, Player Link, or 3-point Angle Tool)
+    if (isMultiPointTool(activeTool)) {
+      if (e.button === 2) {
+        if (inProgressDrawing && inProgressDrawing.type === activeTool) {
+          finishInProgressMultiPoint();
+        }
+        return;
+      }
+      if (e.button !== 0) return;
+
       const snapped = snapPointToDetectedPlayer(pt);
       if (!inProgressDrawing || inProgressDrawing.type !== activeTool) {
         inProgressMatchedBoxes.clear();
         if (snapped.box) inProgressMatchedBoxes.set(0, snapped.box);
+        isTwoPointClickArmed = false;
+        draftCursorPt = pt;
         inProgressDrawing = {
           id: `${activeTool}-${Date.now()}`,
           type: activeTool,
@@ -1620,43 +1757,72 @@
         };
       } else {
         const p0 = inProgressDrawing.points[0];
+        const prevPt = inProgressDrawing.points[inProgressDrawing.points.length - 1];
+        // Guard against duplicate clicks (including pointerdown pairs emitted before dblclick)
+        if (Math.hypot(snapped.point.x - prevPt.x, snapped.point.y - prevPt.y) < 0.008) {
+          return;
+        }
         if (activeTool === "angle-tool") {
           const nextIdx = inProgressDrawing.points.length;
           if (snapped.box) inProgressMatchedBoxes.set(nextIdx, snapped.box);
-          inProgressDrawing.points.push(snapped.point);
+          inProgressDrawing.points = [...inProgressDrawing.points, snapped.point];
           if (inProgressDrawing.points.length >= 3) {
-            const created = { ...inProgressDrawing };
+            const created = { ...inProgressDrawing, points: [...inProgressDrawing.points] };
             const boxesSnap = new Map(inProgressMatchedBoxes);
             inProgressMatchedBoxes.clear();
-            drawings = [...drawings, created];
-            selectedElementId = created.id;
-            rightPanelTab = "elements";
-            inProgressDrawing = null;
-            if (boxesSnap.size > 0) {
-              trackElementPointsAutomated(created, currentTime, boxesSnap);
-            }
+            commitCompletedDrawing(created, boxesSnap);
           }
         } else if (
           activeTool !== "player-link" &&
           inProgressDrawing.points.length >= 3 &&
-          Math.hypot(snapped.point.x - p0.x, snapped.point.y - p0.y) < 0.05
+          Math.hypot(snapped.point.x - p0.x, snapped.point.y - p0.y) < 0.035
         ) {
-          const created = { ...inProgressDrawing };
+          const created = { ...inProgressDrawing, points: [...inProgressDrawing.points] };
           const boxesSnap = new Map(inProgressMatchedBoxes);
           inProgressMatchedBoxes.clear();
-          drawings = [...drawings, created];
-          selectedElementId = created.id;
-          rightPanelTab = "elements";
-          inProgressDrawing = null;
-          if (created.type === "compactness-hull" || boxesSnap.size > 0) {
-            trackElementPointsAutomated(created, currentTime, boxesSnap);
-          }
+          commitCompletedDrawing(created, boxesSnap);
         } else {
           const nextIdx = inProgressDrawing.points.length;
           if (snapped.box) inProgressMatchedBoxes.set(nextIdx, snapped.box);
-          inProgressDrawing.points.push(snapped.point);
+          inProgressDrawing.points = [...inProgressDrawing.points, snapped.point];
         }
       }
+      return;
+    }
+
+    if (e.button === 2 && isTwoPointClickArmed && inProgressDrawing) {
+      inProgressDrawing = null;
+      draftCursorPt = null;
+      isTwoPointClickArmed = false;
+      inProgressMatchedBoxes.clear();
+      return;
+    }
+    if (e.button !== 0) return;
+
+    // Second click of click-move-click flow for 2-point tools (Distance Line, Arrows, Wall)
+    if (
+      isTwoPointClickArmed &&
+      inProgressDrawing &&
+      inProgressDrawing.type === activeTool &&
+      isTwoPointTool(activeTool)
+    ) {
+      const p0 = inProgressDrawing.points[0];
+      const endSnap =
+        activeTool === "distance-line"
+          ? snapPointToDetectedPlayer(pt)
+          : { point: pt, box: undefined };
+      if (Math.hypot(endSnap.point.x - p0.x, endSnap.point.y - p0.y) < 0.008) {
+        return;
+      }
+      const finished: DrawingElement = {
+        ...inProgressDrawing,
+        points: [p0, endSnap.point],
+      };
+      applyDefaultCurveControl(finished);
+      const boxesSnap = new Map(inProgressMatchedBoxes);
+      inProgressMatchedBoxes.clear();
+      if (endSnap.box) boxesSnap.set(1, endSnap.box);
+      commitCompletedDrawing(finished, boxesSnap);
       return;
     }
 
@@ -1666,6 +1832,8 @@
         : { point: pt, box: undefined };
     inProgressMatchedBoxes.clear();
     if (startSnap.box) inProgressMatchedBoxes.set(0, startSnap.box);
+    draftCursorPt = pt;
+    isTwoPointClickArmed = false;
     inProgressDrawing = {
       id: `el-${Date.now()}`,
       type: activeTool,
@@ -1778,10 +1946,18 @@
       const dx = pt.x - dragStartPos.x;
       const dy = pt.y - dragStartPos.y;
 
-      // Move points for static element
+      // Move points for static or multi-point tracked element
       for (const p of selectedElement.points) {
         p.x += dx;
         p.y += dy;
+      }
+      if (selectedElement.pointTracks) {
+        for (const kfs of Object.values(selectedElement.pointTracks)) {
+          for (const kf of kfs) {
+            kf.x = Math.max(0, Math.min(1, kf.x + dx));
+            kf.y = Math.max(0, Math.min(1, kf.y + dy));
+          }
+        }
       }
       if (selectedElement.controlPoint) {
         selectedElement.controlPoint.x += dx;
@@ -1809,19 +1985,23 @@
       hoveredPlayerBoxIdx = null;
     }
 
-    // In-progress drawing updates
-    if (!inProgressDrawing) return;
+    // In-progress drawing updates: never mutate placed points during hover except freehand strokes
+    if (!inProgressDrawing) {
+      draftCursorPt = null;
+      return;
+    }
 
     if (inProgressDrawing.type === "freehand") {
-      inProgressDrawing.points.push(pt);
-    } else if (inProgressDrawing.points.length === 1) {
-      inProgressDrawing.points.push(pt);
-    } else {
-      inProgressDrawing.points[1] = pt;
+      if (e.buttons & 1) {
+        inProgressDrawing.points.push(pt);
+      }
+      return;
     }
+
+    draftCursorPt = pt;
   }
 
-  function handlePointerUp() {
+  function handlePointerUp(e?: PointerEvent) {
     if (isHoldingLiveFollow) {
       isHoldingLiveFollow = false;
       isLiveFollowDrag = false;
@@ -1842,51 +2022,44 @@
     dragStartPos = null;
     dragAnchorStart = null;
 
-    if (
-      !inProgressDrawing ||
-      inProgressDrawing.type === "compactness-hull" ||
-      inProgressDrawing.type === "pressing-zone" ||
-      inProgressDrawing.type === "player-link" ||
-      inProgressDrawing.type === "angle-tool"
-    )
-      return;
+    if (!inProgressDrawing || isMultiPointTool(inProgressDrawing.type)) return;
 
-    // Finish curved arrow with initial control point
-    if (
-      inProgressDrawing.type === "curved-arrow" &&
-      inProgressDrawing.points.length >= 2
-    ) {
-      const p0 = inProgressDrawing.points[0];
-      const p2 = inProgressDrawing.points[1];
-      const mx = (p0.x + p2.x) / 2;
-      const my = (p0.y + p2.y) / 2;
-      const dx = p2.x - p0.x;
-      const dy = p2.y - p0.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const nx = -dy / len;
-      const ny = dx / len;
-      const offset = (inProgressDrawing.curveOffset || -0.28) * len;
-      inProgressDrawing.controlPoint = {
-        x: mx + nx * offset,
-        y: my + ny * offset,
-      };
+    if (inProgressDrawing.type === "freehand") {
+      const finished = { ...inProgressDrawing, points: [...inProgressDrawing.points] };
+      inProgressMatchedBoxes.clear();
+      commitCompletedDrawing(finished, new Map());
+      return;
     }
 
-    const finished = { ...inProgressDrawing };
+    if (isTwoPointTool(inProgressDrawing.type)) {
+      const upPt = e && canvasEl ? getCanvasCoords(e) : draftCursorPt;
+      const p0 = inProgressDrawing.points[0];
+      const movedDist = upPt ? Math.hypot(upPt.x - p0.x, upPt.y - p0.y) : 0;
+      if (movedDist >= 0.02 && upPt) {
+        const endSnap =
+          inProgressDrawing.type === "distance-line"
+            ? snapPointToDetectedPlayer(upPt)
+            : { point: upPt, box: undefined };
+        const finished: DrawingElement = {
+          ...inProgressDrawing,
+          points: [p0, endSnap.point],
+        };
+        applyDefaultCurveControl(finished);
+        const boxesSnap = new Map(inProgressMatchedBoxes);
+        inProgressMatchedBoxes.clear();
+        if (endSnap.box) boxesSnap.set(1, endSnap.box);
+        commitCompletedDrawing(finished, boxesSnap);
+      } else {
+        // User clicked point A without dragging: arm click-move-click mode for point B
+        isTwoPointClickArmed = true;
+      }
+      return;
+    }
+
+    const finished = { ...inProgressDrawing, points: [...inProgressDrawing.points] };
     const boxesSnap = new Map(inProgressMatchedBoxes);
     inProgressMatchedBoxes.clear();
-    if (finished.type === "distance-line" && finished.points.length >= 2) {
-      const endSnap = snapPointToDetectedPlayer(finished.points[1]);
-      finished.points[1] = endSnap.point;
-      if (endSnap.box) boxesSnap.set(1, endSnap.box);
-    }
-    drawings.push(finished);
-    selectedElementId = finished.id;
-    rightPanelTab = "elements";
-    inProgressDrawing = null;
-    if (finished.type === "distance-line" && boxesSnap.size > 0) {
-      trackElementPointsAutomated(finished, currentTime, boxesSnap);
-    }
+    commitCompletedDrawing(finished, boxesSnap);
   }
 
   // --- KEYFRAME TRACKING ENGINE ---
@@ -2185,7 +2358,7 @@
     matchedBox?: DetectedPlayerBox,
   ) {
     if (isSingleTracking) {
-      trackAbortController?.abort();
+      singleTrackAbortController?.abort();
       isSingleTracking = false;
     }
 
@@ -2202,7 +2375,7 @@
     const dirLabel = trackDirection === "forward" ? "Maju" : "2-Arah";
     isSingleTracking = true;
     singleTrackProgress = 0;
-    trackAbortController = new AbortController();
+    singleTrackAbortController = new AbortController();
     exportNotice = `Melacak gerak pemain (AI ROI ${dirLabel} dari ${clampedAnchor.toFixed(2)}s)...`;
 
     let trackedKfs: TrackingKeyframe[] = [];
@@ -2260,7 +2433,7 @@
           {
             anchorTime: clampedAnchor,
             stepSeconds: 0.07,
-            signal: trackAbortController.signal,
+            signal: singleTrackAbortController.signal,
             onProgress: (p) => {
               singleTrackProgress = Math.round(p * 100);
             },
@@ -2295,7 +2468,7 @@
       setTimeout(() => (exportNotice = null), 4500);
     } finally {
       isSingleTracking = false;
-      trackAbortController = null;
+      singleTrackAbortController = null;
     }
   }
 
@@ -2309,7 +2482,7 @@
     }
 
     if (isSingleTracking) {
-      trackAbortController?.abort();
+      singleTrackAbortController?.abort();
       isSingleTracking = false;
       return;
     }
@@ -2398,7 +2571,7 @@
     }
 
     if (isSingleTracking) {
-      trackAbortController?.abort();
+      singleTrackAbortController?.abort();
       isSingleTracking = false;
       return;
     }
@@ -2734,7 +2907,7 @@
   ) {
     if (el.points.length < 2) return;
     if (isMultiPointTracking) {
-      trackAbortController?.abort();
+      multiTrackAbortController?.abort();
       isMultiPointTracking = false;
       return;
     }
@@ -2752,44 +2925,49 @@
 
     isMultiPointTracking = true;
     singleTrackProgress = 0;
-    trackAbortController = new AbortController();
-    exportNotice = `Melacak ${el.points.length} titik elemen (${aiEngineLabel})...`;
+    multiTrackAbortController = new AbortController();
+    exportNotice = `Melacak ${el.points.length} titik pemain (${aiEngineLabel})...`;
 
     try {
       const nextPointTracks: Record<number, TrackingKeyframe[]> = {
         ...(el.pointTracks || {}),
       };
       const ptsCount = el.points.length;
+      let onnxErr: string | null = null;
+      let engineUsed = "";
 
-      for (let idx = 0; idx < ptsCount; idx++) {
-        if (trackAbortController.signal.aborted) break;
-        const pt = el.points[idx];
-        const mBox = matchedBoxesByIdx?.get(idx);
-        let kfs: TrackingKeyframe[] = [];
-
-        if (hasLocalPath) {
-          try {
-            const res = await trackSinglePlayerOnnx({
-              inputPath: projectStore.videoFilePath,
-              startTime: start,
-              endTime: end,
-              anchorTime: clampedAnchor,
-              anchorX: pt.x,
-              anchorY: pt.y,
-              anchorW: mBox?.w,
-              anchorH: mBox?.h,
-              anchorMode: "foot",
-              direction: trackDirection,
-              fps: 15,
-            });
-            kfs = res.keyframes;
-            singleTrackProgress = Math.round(((idx + 1) / ptsCount) * 100);
-          } catch {
-            kfs = [];
+      if (hasLocalPath) {
+        try {
+          const res = await trackMultiPointsOnnx({
+            inputPath: projectStore.videoFilePath,
+            startTime: start,
+            endTime: end,
+            anchorTime: clampedAnchor,
+            anchors: el.points.map((pt, idx) => {
+              const mBox = matchedBoxesByIdx?.get(idx);
+              return { x: pt.x, y: pt.y, w: mBox?.w, h: mBox?.h };
+            }),
+            anchorMode: "foot",
+            direction: trackDirection,
+            allowFloorAnchor: el.type === "pressing-zone",
+          });
+          engineUsed = res.engine_info;
+          for (const tr of res.tracks) {
+            if (tr.keyframes && tr.keyframes.length > 0) {
+              nextPointTracks[tr.index] = tr.keyframes;
+            }
           }
+          singleTrackProgress = 100;
+        } catch (err: any) {
+          onnxErr = err?.message || String(err);
         }
+      }
 
-        if (kfs.length <= 1 && videoEl) {
+      if (Object.keys(nextPointTracks).length === 0 && videoEl) {
+        for (let idx = 0; idx < ptsCount; idx++) {
+          if (multiTrackAbortController.signal.aborted) break;
+          const pt = el.points[idx];
+          const mBox = matchedBoxesByIdx?.get(idx);
           const boxW = mBox?.w ?? 0.05;
           const boxH = mBox?.h ?? 0.095;
           const box = {
@@ -2798,18 +2976,17 @@
             width: boxW,
             height: boxH,
           };
-          kfs = await runPlayerAutoTracking(videoEl, box, start, end, {
+          const kfs = await runPlayerAutoTracking(videoEl, box, start, end, {
             anchorTime: clampedAnchor,
             stepSeconds: 0.08,
-            signal: trackAbortController.signal,
+            signal: multiTrackAbortController.signal,
             onProgress: (p) => {
               singleTrackProgress = Math.round(((idx + p) / ptsCount) * 100);
             },
           });
-        }
-
-        if (kfs.length > 0) {
-          nextPointTracks[idx] = kfs;
+          if (kfs.length > 0) {
+            nextPointTracks[idx] = kfs;
+          }
         }
       }
 
@@ -2818,15 +2995,22 @@
         target.pointTracks = nextPointTracks;
         target.isTracking = true;
         drawings = [...drawings];
-        exportNotice = `Multi-Point Tracking selesai (${Object.keys(nextPointTracks).length} titik ikut pemain!).`;
-        setTimeout(() => (exportNotice = null), 3800);
+        exportNotice = onnxErr
+          ? `Tracking ${Object.keys(nextPointTracks).length} titik selesai (Fallback: ${onnxErr.slice(0, 42)})`
+          : `Terkunci! ${Object.keys(nextPointTracks).length} titik ikut pemain (${engineUsed || "AI"}) — tekan Play untuk lihat.`;
+        setTimeout(() => (exportNotice = null), 4200);
+      } else {
+        exportNotice = onnxErr
+          ? `Multi-Point AI gagal: ${onnxErr}`
+          : "Belum ada titik yang berhasil dilacak di klip ini.";
+        setTimeout(() => (exportNotice = null), 4200);
       }
     } catch (err: any) {
       exportNotice = `Multi-Point Tracking gagal: ${err?.message || err}`;
       setTimeout(() => (exportNotice = null), 4000);
     } finally {
       isMultiPointTracking = false;
-      trackAbortController = null;
+      multiTrackAbortController = null;
     }
   }
 
@@ -3687,16 +3871,31 @@
               </button>
             </div>
 
+            <button
+              type="button"
+              class="picker-hybrid-btn"
+              class:active={autoTrackOnClick}
+              onclick={() => (autoTrackOnClick = !autoTrackOnClick)}
+              title="Jika aktif, klik pemain dengan Spotlight, Lingkaran Pemain, Area Kompak, Garis Formasi, atau Garis Jarak langsung otomatis melacak gerakan pemain"
+            >
+              <Crosshair size={12} />
+              <span>{autoTrackOnClick ? "Auto-Track: ON" : "Auto-Track: OFF"}</span>
+            </button>
+
             {#if inProgressDrawing && (inProgressDrawing.type === "player-link" || inProgressDrawing.type === "pressing-zone" || inProgressDrawing.type === "compactness-hull")}
               <button
                 type="button"
                 class="picker-retrack-btn"
                 onclick={finishInProgressMultiPoint}
-                title="Selesaikan gambar multi-titik (bisa juga klik 2x atau tekan Enter)"
+                title="Selesaikan gambar multi-titik (bisa juga double-klik, klik kanan, klik titik awal, atau tekan Enter)"
               >
                 <Check size={12} />
-                <span>Selesai Gambar ({inProgressDrawing.points.length} titik)</span>
+                <span>Selesai Gambar ({inProgressDrawing.points.length} titik · 2x Klik / Enter)</span>
               </button>
+            {:else if isTwoPointClickArmed && inProgressDrawing}
+              <span class="picker-hint" style="font-size:11px; color:#38bdf8; font-weight:600; padding:0 6px;">
+                Klik titik tujuan (atau klik kanan / Esc untuk batal)
+              </span>
             {/if}
 
             {#if selectedElement}
@@ -3792,6 +3991,9 @@
           onpointermove={handlePointerMove}
           onpointerup={handlePointerUp}
           ondblclick={finishInProgressMultiPoint}
+          oncontextmenu={(e) => {
+            if (inProgressDrawing) e.preventDefault();
+          }}
         ></canvas>
       </div>
 

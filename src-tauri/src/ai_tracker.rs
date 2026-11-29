@@ -93,8 +93,15 @@ pub struct SinglePlayerTrackResult {
 }
 
 pub fn resolve_yolox_model_path(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
-    let model_names = ["yolox_s.onnx", "yolox_nano.onnx"];
+    resolve_preferred_model(app, &["yolox_s.onnx", "yolox_nano.onnx"])
+}
 
+pub fn resolve_tracking_model_path(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
+    // Prefer lightweight 416px YOLOX-Nano for fast per-frame local ROI tracking crops
+    resolve_preferred_model(app, &["yolox_nano.onnx", "yolox_s.onnx"])
+}
+
+fn resolve_preferred_model(app: Option<&tauri::AppHandle>, model_names: &[&str]) -> Option<PathBuf> {
     if let Some(handle) = app {
         if let Ok(res_dir) = handle.path().resource_dir() {
             for name in model_names {
@@ -1444,7 +1451,7 @@ fn synthetic_anchor_box(
     }
 }
 
-fn resolve_anchor_box_for_frame(
+fn find_player_box_at_anchor(
     session: &mut Session,
     rgb: &[u8],
     frame_w: u32,
@@ -1456,14 +1463,15 @@ fn resolve_anchor_box_for_frame(
     anchor_w: Option<f64>,
     anchor_h: Option<f64>,
     mode: &str,
-) -> Result<DetectedObject, String> {
+    max_near_dist: f32,
+) -> Result<Option<DetectedObject>, String> {
     let ax_f = anchor_x.clamp(0.0, 1.0) as f32;
     let ay_f = anchor_y.clamp(0.0, 1.0) as f32;
-    let fallback_synth = synthetic_anchor_box(ax_f, ay_f, anchor_w, anchor_h, mode);
+    let roi_probe = synthetic_anchor_box(ax_f, ay_f, anchor_w, anchor_h, "center");
 
     let full_dets =
         detect_rgb_frame_with_thresh(session, rgb, frame_w, frame_h, in_w, in_h, 0.24, 0.22)?;
-    let roi_dets = detect_in_local_roi(session, rgb, frame_w, frame_h, in_w, in_h, &fallback_synth)
+    let roi_dets = detect_in_local_roi(session, rgb, frame_w, frame_h, in_w, in_h, &roi_probe)
         .unwrap_or_default();
 
     let all_dets: Vec<DetectedObject> = roi_dets.into_iter().chain(full_dets).collect();
@@ -1487,7 +1495,7 @@ fn resolve_anchor_box_for_frame(
     }
 
     if chosen_box.is_none() {
-        let mut best_near = 0.10f32;
+        let mut best_near = max_near_dist;
         for det in all_dets.iter().filter(|d| d.class_id == 0) {
             let (px, py) = box_anchor_point(det, mode);
             let d = (((px as f32) - ax_f).powi(2) + ((py as f32) - ay_f).powi(2)).sqrt();
@@ -1498,7 +1506,88 @@ fn resolve_anchor_box_for_frame(
         }
     }
 
-    Ok(chosen_box.unwrap_or(fallback_synth))
+    Ok(chosen_box)
+}
+
+fn resolve_anchor_box_for_frame(
+    session: &mut Session,
+    rgb: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    in_w: u32,
+    in_h: u32,
+    anchor_x: f64,
+    anchor_y: f64,
+    anchor_w: Option<f64>,
+    anchor_h: Option<f64>,
+    mode: &str,
+) -> Result<DetectedObject, String> {
+    let ax_f = anchor_x.clamp(0.0, 1.0) as f32;
+    let ay_f = anchor_y.clamp(0.0, 1.0) as f32;
+    let fallback_synth = synthetic_anchor_box(ax_f, ay_f, anchor_w, anchor_h, mode);
+    let chosen = find_player_box_at_anchor(
+        session, rgb, frame_w, frame_h, in_w, in_h, anchor_x, anchor_y, anchor_w, anchor_h, mode,
+        0.10,
+    )?;
+    Ok(chosen.unwrap_or(fallback_synth))
+}
+
+/// Tracks an empty-pitch floor corner across frames by accumulating camera pan deltas.
+fn track_floor_anchor_by_camera_pan(
+    frames: &[(f64, Vec<u8>)],
+    luma_grids: &[Vec<u8>],
+    anchor_idx: usize,
+    anchor_x: f64,
+    anchor_y: f64,
+    dir_mode: &str,
+) -> Vec<TrackingKeyframeDto> {
+    if frames.is_empty() || anchor_idx >= frames.len() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(frames.len());
+    out.push(TrackingKeyframeDto {
+        time: frames[anchor_idx].0,
+        x: anchor_x,
+        y: anchor_y,
+    });
+
+    // Forward accumulation
+    let mut fx = anchor_x;
+    let mut fy = anchor_y;
+    let mut prev = anchor_idx;
+    for idx in (anchor_idx + 1)..frames.len() {
+        let (dx, dy) = estimate_camera_pan(&luma_grids[prev], &luma_grids[idx]);
+        fx = (fx + dx as f64).clamp(-0.15, 1.15);
+        fy = (fy + dy as f64).clamp(-0.15, 1.15);
+        out.push(TrackingKeyframeDto {
+            time: frames[idx].0,
+            x: fx,
+            y: fy,
+        });
+        prev = idx;
+    }
+
+    // Backward accumulation unless direction is forward-only
+    if dir_mode != "forward" {
+        let mut bx = anchor_x;
+        let mut by = anchor_y;
+        let mut bprev = anchor_idx;
+        for idx in (0..anchor_idx).rev() {
+            let (dx, dy) = estimate_camera_pan(&luma_grids[bprev], &luma_grids[idx]);
+            bx = (bx + dx as f64).clamp(-0.15, 1.15);
+            by = (by + dy as f64).clamp(-0.15, 1.15);
+            out.push(TrackingKeyframeDto {
+                time: frames[idx].0,
+                x: bx,
+                y: by,
+            });
+            bprev = idx;
+        }
+    }
+
+    out.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    smooth_keyframes_zero_phase(out, 0.55)
 }
 
 fn track_one_direction(
@@ -1758,6 +1847,132 @@ pub async fn track_single_player_onnx(
     .map_err(|e| format!("AI worker terhenti: {}", e))?
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct MultiPointAnchorDto {
+    pub x: f64,
+    pub y: f64,
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MultiPointTrackItemResult {
+    pub index: usize,
+    pub keyframes: Vec<TrackingKeyframeDto>,
+    pub matched_ai_frames: usize,
+    pub fallback_frames: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MultiPointTrackResult {
+    pub tracks: Vec<MultiPointTrackItemResult>,
+    pub frames_processed: usize,
+    pub engine_info: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn track_anchor_bidirectional_on_loaded_frames(
+    session: &mut Session,
+    frames: &[(f64, Vec<u8>)],
+    luma_grids: &[Vec<u8>],
+    anchor_idx: usize,
+    frame_w: u32,
+    frame_h: u32,
+    in_w: u32,
+    in_h: u32,
+    anchor_x: f64,
+    anchor_y: f64,
+    anchor_w: Option<f64>,
+    anchor_h: Option<f64>,
+    anchor_mode: &str,
+    dir_mode: &str,
+) -> Result<(Vec<TrackingKeyframeDto>, usize, usize, usize, DetectedObject), String> {
+    let (anchor_t, anchor_rgb) = &frames[anchor_idx];
+    let anchor_box = resolve_anchor_box_for_frame(
+        session, anchor_rgb, frame_w, frame_h, in_w, in_h, anchor_x, anchor_y, anchor_w,
+        anchor_h, anchor_mode,
+    )?;
+    let anchor_sig = build_player_signature(anchor_rgb, frame_w, frame_h, &anchor_box);
+    let (ax0, ay0) = box_anchor_point(&anchor_box, anchor_mode);
+    let anchor_kf = TrackingKeyframeDto {
+        time: *anchor_t,
+        x: ax0,
+        y: ay0,
+    };
+
+    let fwd_indices: Vec<usize> = ((anchor_idx + 1)..frames.len()).collect();
+    let (fwd_kfs, fwd_ai, fwd_fb, fwd_pan) = track_one_direction(
+        session,
+        frames,
+        luma_grids,
+        anchor_idx,
+        &fwd_indices,
+        frame_w,
+        frame_h,
+        in_w,
+        in_h,
+        &anchor_box,
+        &anchor_sig,
+        anchor_mode,
+        None,
+    )?;
+
+    let (bwd_kfs, bwd_ai, bwd_fb, bwd_pan) = if dir_mode == "forward" {
+        (Vec::new(), 0, 0, 0)
+    } else {
+        let bwd_indices: Vec<usize> = (0..anchor_idx).rev().collect();
+        let (mut kfs, ai, fb, pan) = track_one_direction(
+            session,
+            frames,
+            luma_grids,
+            anchor_idx,
+            &bwd_indices,
+            frame_w,
+            frame_h,
+            in_w,
+            in_h,
+            &anchor_box,
+            &anchor_sig,
+            anchor_mode,
+            None,
+        )?;
+        kfs.reverse();
+        (kfs, ai, fb, pan)
+    };
+
+    let mut all_kfs = Vec::with_capacity(bwd_kfs.len() + 1 + fwd_kfs.len());
+    all_kfs.extend(bwd_kfs.into_iter().map(|(_, kf)| kf));
+    all_kfs.push(anchor_kf);
+    all_kfs.extend(fwd_kfs.into_iter().map(|(_, kf)| kf));
+    all_kfs.sort_by(|a, b| {
+        a.time
+            .partial_cmp(&b.time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let smoothed = smooth_keyframes_zero_phase(all_kfs, 0.55);
+    Ok((
+        smoothed,
+        1 + fwd_ai + bwd_ai,
+        fwd_fb + bwd_fb,
+        fwd_pan + bwd_pan,
+        anchor_box,
+    ))
+}
+
+fn find_closest_frame_idx(frames: &[(f64, Vec<u8>)], anchor_sec: f64) -> usize {
+    let mut anchor_idx = 0usize;
+    let mut best_dt = f64::INFINITY;
+    for (idx, (t, _)) in frames.iter().enumerate() {
+        let dt = (t - anchor_sec).abs();
+        if dt < best_dt {
+            best_dt = dt;
+            anchor_idx = idx;
+        }
+    }
+    anchor_idx
+}
+
 fn track_single_player_onnx_blocking(
     app: tauri::AppHandle,
     input_path: String,
@@ -1772,18 +1987,18 @@ fn track_single_player_onnx_blocking(
     direction: Option<String>,
     fps: Option<f64>,
 ) -> Result<SinglePlayerTrackResult, String> {
-    let model_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model ONNX yolox_s.onnx / yolox_nano.onnx tidak ditemukan.".to_string())?;
+    let model_path = resolve_tracking_model_path(Some(&app))
+        .ok_or_else(|| "Model ONNX yolox_nano.onnx / yolox_s.onnx tidak ditemukan.".to_string())?;
     let variant = model_variant_label(&model_path);
 
-    let frame_w = 1280u32;
-    let frame_h = 720u32;
+    let frame_w = 960u32;
+    let frame_h = 540u32;
     let default_fps = if (end_sec - start_sec) > 10.0 {
-        12.0
+        10.0
     } else {
-        15.0
+        12.0
     };
-    let sample_fps = fps.unwrap_or(default_fps).clamp(6.0, 24.0);
+    let sample_fps = fps.unwrap_or(default_fps).clamp(6.0, 18.0);
     let frames = ffmpeg::extract_rgb_frames(
         &input_path,
         start_sec,
@@ -1804,96 +2019,162 @@ fn track_single_player_onnx_blocking(
 
     let mode = anchor_mode.as_deref().unwrap_or("foot");
     let dir_mode = direction.as_deref().unwrap_or("both");
-
-    let mut anchor_idx = 0usize;
-    let mut best_dt = f64::INFINITY;
-    for (idx, (t, _)) in frames.iter().enumerate() {
-        let dt = (t - anchor_sec).abs();
-        if dt < best_dt {
-            best_dt = dt;
-            anchor_idx = idx;
-        }
-    }
+    let anchor_idx = find_closest_frame_idx(&frames, anchor_sec);
 
     with_yolox_session(&model_path, |session, in_w, in_h| {
-        let (anchor_t, anchor_rgb) = &frames[anchor_idx];
-        let anchor_box = resolve_anchor_box_for_frame(
-            session, anchor_rgb, frame_w, frame_h, in_w, in_h, anchor_x, anchor_y, anchor_w,
-            anchor_h, mode,
-        )?;
-        let anchor_sig = build_player_signature(anchor_rgb, frame_w, frame_h, &anchor_box);
-        let (ax0, ay0) = box_anchor_point(&anchor_box, mode);
-        let anchor_kf = TrackingKeyframeDto {
-            time: *anchor_t,
-            x: ax0,
-            y: ay0,
-        };
-
-        let fwd_indices: Vec<usize> = ((anchor_idx + 1)..frames.len()).collect();
-        let (fwd_kfs, fwd_ai, fwd_fb, fwd_pan) = track_one_direction(
-            session,
-            &frames,
-            &luma_grids,
-            anchor_idx,
-            &fwd_indices,
-            frame_w,
-            frame_h,
-            in_w,
-            in_h,
-            &anchor_box,
-            &anchor_sig,
-            mode,
-            None,
-        )?;
-
-        let (bwd_kfs, bwd_ai, bwd_fb, bwd_pan) = if dir_mode == "forward" {
-            (Vec::new(), 0, 0, 0)
-        } else {
-            let bwd_indices: Vec<usize> = (0..anchor_idx).rev().collect();
-            let (mut kfs, ai, fb, pan) = track_one_direction(
+        let (smoothed, matched_ai, fallback_fb, cam_pan, anchor_box) =
+            track_anchor_bidirectional_on_loaded_frames(
                 session,
                 &frames,
                 &luma_grids,
                 anchor_idx,
-                &bwd_indices,
                 frame_w,
                 frame_h,
                 in_w,
                 in_h,
-                &anchor_box,
-                &anchor_sig,
+                anchor_x,
+                anchor_y,
+                anchor_w,
+                anchor_h,
                 mode,
-                None,
+                dir_mode,
             )?;
-            kfs.reverse();
-            (kfs, ai, fb, pan)
-        };
-
-        let mut all_kfs = Vec::with_capacity(bwd_kfs.len() + 1 + fwd_kfs.len());
-        all_kfs.extend(bwd_kfs.into_iter().map(|(_, kf)| kf));
-        all_kfs.push(anchor_kf);
-        all_kfs.extend(fwd_kfs.into_iter().map(|(_, kf)| kf));
-        all_kfs.sort_by(|a, b| {
-            a.time
-                .partial_cmp(&b.time)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        let smoothed = smooth_keyframes_zero_phase(all_kfs, 0.55);
 
         Ok(SinglePlayerTrackResult {
             keyframes: smoothed,
             frames_processed: frames.len(),
-            matched_ai_frames: 1 + fwd_ai + bwd_ai,
-            fallback_frames: fwd_fb + bwd_fb,
-            camera_pan_frames: fwd_pan + bwd_pan,
+            matched_ai_frames: matched_ai,
+            fallback_frames: fallback_fb,
+            camera_pan_frames: cam_pan,
             engine_info: format!(
-                "Local-ROI {} (1280x720 @ {:.0}fps) + Spatial NCC",
-                variant, sample_fps
+                "Local-ROI {} ({}x{} @ {:.0}fps) + Spatial NCC",
+                variant, frame_w, frame_h, sample_fps
             ),
             anchor_box: Some(anchor_box),
         })
     })
+}
+
+#[tauri::command]
+pub async fn track_multi_points_onnx(
+    app: tauri::AppHandle,
+    input_path: String,
+    start_sec: f64,
+    end_sec: f64,
+    anchor_sec: f64,
+    anchors: Vec<MultiPointAnchorDto>,
+    anchor_mode: Option<String>,
+    direction: Option<String>,
+    fps: Option<f64>,
+    allow_floor_anchor: Option<bool>,
+) -> Result<MultiPointTrackResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let model_path = resolve_tracking_model_path(Some(&app)).ok_or_else(|| {
+            "Model ONNX yolox_nano.onnx / yolox_s.onnx tidak ditemukan.".to_string()
+        })?;
+        let variant = model_variant_label(&model_path);
+
+        let frame_w = 960u32;
+        let frame_h = 540u32;
+        let span = (end_sec - start_sec).max(0.5);
+        let default_fps = if span > 10.0 { 8.0 } else { 10.0 };
+        let sample_fps = fps.unwrap_or(default_fps).clamp(5.0, 14.0);
+        let frames = ffmpeg::extract_rgb_frames(
+            &input_path,
+            start_sec,
+            end_sec,
+            sample_fps,
+            frame_w,
+            frame_h,
+        )?;
+        if frames.is_empty() {
+            return Err("Tidak ada frame yang berhasil diekstrak untuk multi-point tracking.".to_string());
+        }
+
+        let luma_grids: Vec<Vec<u8>> = frames
+            .iter()
+            .map(|(_, rgb)| downsample_luma_grid(rgb, frame_w, frame_h))
+            .collect();
+        let mode = anchor_mode.as_deref().unwrap_or("foot");
+        let dir_mode = direction.as_deref().unwrap_or("both");
+        let floor_hybrid = allow_floor_anchor.unwrap_or(false);
+        let anchor_idx = find_closest_frame_idx(&frames, anchor_sec);
+
+        with_yolox_session(&model_path, |session, in_w, in_h| {
+            let mut tracks = Vec::with_capacity(anchors.len());
+            for (index, a) in anchors.iter().enumerate() {
+                if floor_hybrid && a.w.is_none() {
+                    let exact_player = find_player_box_at_anchor(
+                        session,
+                        &frames[anchor_idx].1,
+                        frame_w,
+                        frame_h,
+                        in_w,
+                        in_h,
+                        a.x,
+                        a.y,
+                        None,
+                        None,
+                        mode,
+                        0.045,
+                    )?;
+                    if exact_player.is_none() {
+                        let kfs = track_floor_anchor_by_camera_pan(
+                            &frames,
+                            &luma_grids,
+                            anchor_idx,
+                            a.x,
+                            a.y,
+                            dir_mode,
+                        );
+                        let count = kfs.len();
+                        tracks.push(MultiPointTrackItemResult {
+                            index,
+                            keyframes: kfs,
+                            matched_ai_frames: 0,
+                            fallback_frames: count,
+                        });
+                        continue;
+                    }
+                }
+
+                let (smoothed, matched_ai, fallback_fb, _pan, _box) =
+                    track_anchor_bidirectional_on_loaded_frames(
+                        session,
+                        &frames,
+                        &luma_grids,
+                        anchor_idx,
+                        frame_w,
+                        frame_h,
+                        in_w,
+                        in_h,
+                        a.x,
+                        a.y,
+                        a.w,
+                        a.h,
+                        mode,
+                        dir_mode,
+                    )?;
+                tracks.push(MultiPointTrackItemResult {
+                    index,
+                    keyframes: smoothed,
+                    matched_ai_frames: matched_ai,
+                    fallback_frames: fallback_fb,
+                });
+            }
+
+            Ok(MultiPointTrackResult {
+                tracks,
+                frames_processed: frames.len(),
+                engine_info: format!(
+                    "Shared-Frames {} ({}x{} @ {:.0}fps)",
+                    variant, frame_w, frame_h, sample_fps
+                ),
+            })
+        })
+    })
+    .await
+    .map_err(|e| format!("AI multi-point worker terhenti: {}", e))?
 }
 
 fn blend_guided_segment(
@@ -2791,5 +3072,32 @@ mod tests {
             red_box_hit,
             "Pemain biru di kotak merah (foot_x 0.64..0.72, foot_y 0.64..0.77) harus terdeteksi!"
         );
+    }
+
+    #[test]
+    fn test_tracking_model_prefers_nano_and_closest_frame_idx() {
+        let model = resolve_tracking_model_path(None).expect("model ONNX tracking harus ada");
+        let fname = model
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(
+            fname.contains("yolox_nano"),
+            "Expected yolox_nano.onnx preferred for interactive tracking, got {}",
+            fname
+        );
+
+        let frames = vec![(10.0, vec![]), (10.5, vec![]), (11.0, vec![])];
+        assert_eq!(find_closest_frame_idx(&frames, 10.6), 1);
+        assert_eq!(find_closest_frame_idx(&frames, 9.5), 0);
+        assert_eq!(find_closest_frame_idx(&frames, 12.0), 2);
+
+        // Floor anchor pan tracking preserves count and monotonic timestamps on static grids
+        let static_grid = vec![128u8; 96 * 54];
+        let grids = vec![static_grid.clone(), static_grid.clone(), static_grid];
+        let kfs = track_floor_anchor_by_camera_pan(&frames, &grids, 1, 0.5, 0.4, "both");
+        assert_eq!(kfs.len(), 3);
+        assert!((kfs[1].x - 0.5).abs() < 1e-4 && (kfs[1].y - 0.4).abs() < 1e-4);
     }
 }

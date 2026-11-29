@@ -33,6 +33,7 @@ export interface RenderExportOptions {
   animElapsedSec?: number;
   selectedElementId?: string | null;
   activeTool?: DrawingToolType;
+  isPaused?: boolean;
   subtitleText?: string | null;
   subtitleCues?: SubtitleCue[];
   burnSubtitle?: boolean;
@@ -394,16 +395,16 @@ export function renderDrawingsToCanvas(
   const floorMode = effectiveOpts.chromaConfig?.mode ?? 'ai-silhouette';
   const aiSilhouetteActive = Boolean(
     effectiveOpts.chromaConfig?.enabled &&
-      floorMode === 'ai-silhouette' &&
-      effectiveOpts.silhouetteMask &&
-      effectiveOpts.silhouetteMask.alphaBytes.length > 0
+    floorMode === 'ai-silhouette' &&
+    effectiveOpts.silhouetteMask &&
+    effectiveOpts.silhouetteMask.alphaBytes.length > 0
   );
   const chromaActive = Boolean(
     effectiveOpts.chromaConfig?.enabled &&
-      floorMode === 'chroma-key' &&
-      effectiveOpts.videoEl &&
-      effectiveOpts.videoEl.videoWidth > 0 &&
-      !aiSilhouetteActive
+    floorMode === 'chroma-key' &&
+    effectiveOpts.videoEl &&
+    effectiveOpts.videoEl.videoWidth > 0 &&
+    !aiSilhouetteActive
   );
 
   if (
@@ -513,11 +514,12 @@ function drawSingleElement(
     options.animElapsedSec !== undefined
       ? 1
       : getElementLifespanOpacity(
-          el,
-          currentTime,
-          options.clipStartTime,
-          options.clipEndTime
-        );
+        el,
+        currentTime,
+        options.clipStartTime,
+        options.clipEndTime,
+        options.isPaused ? 0 : 0.2
+      );
   if (lifeAlpha <= 0.005) {
     ctx.restore();
     return;
@@ -850,22 +852,24 @@ function drawSingleElement(
 
     case 'compactness-hull': {
       if (pts.length < 3) break;
+      const hullPts = convexHull2D(pts);
+      if (hullPts.length < 3) break;
       const hullColor = el.color || '#38bdf8';
       ctx.save();
       ctx.beginPath();
-      ctx.moveTo(pts[0].x * width, pts[0].y * height);
-      let sumX = pts[0].x;
-      let sumY = pts[0].y;
-      let minPxX = pts[0].x * width;
+      ctx.moveTo(hullPts[0].x * width, hullPts[0].y * height);
+      let sumX = hullPts[0].x;
+      let sumY = hullPts[0].y;
+      let minPxX = hullPts[0].x * width;
       let maxPxX = minPxX;
-      let minPxY = pts[0].y * height;
+      let minPxY = hullPts[0].y * height;
       let maxPxY = minPxY;
-      for (let i = 1; i < pts.length; i++) {
-        const px = pts[i].x * width;
-        const py = pts[i].y * height;
+      for (let i = 1; i < hullPts.length; i++) {
+        const px = hullPts[i].x * width;
+        const py = hullPts[i].y * height;
         ctx.lineTo(px, py);
-        sumX += pts[i].x;
-        sumY += pts[i].y;
+        sumX += hullPts[i].x;
+        sumY += hullPts[i].y;
         if (px < minPxX) minPxX = px;
         if (px > maxPxX) maxPxX = px;
         if (py < minPxY) minPxY = py;
@@ -881,9 +885,9 @@ function drawSingleElement(
       ctx.restore();
 
       ctx.beginPath();
-      ctx.moveTo(pts[0].x * width, pts[0].y * height);
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i].x * width, pts[i].y * height);
+      ctx.moveTo(hullPts[0].x * width, hullPts[0].y * height);
+      for (let i = 1; i < hullPts.length; i++) {
+        ctx.lineTo(hullPts[i].x * width, hullPts[i].y * height);
       }
       ctx.closePath();
       ctx.strokeStyle = hullColor;
@@ -892,15 +896,25 @@ function drawSingleElement(
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const cx = (sumX / pts.length) * width;
-      const cy = (sumY / pts.length) * height;
+      for (const p of pts) {
+        ctx.beginPath();
+        ctx.arc(p.x * width, p.y * height, 4.5 * scaleFactor, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = hullColor;
+        ctx.lineWidth = 2 * scaleFactor;
+        ctx.stroke();
+      }
+
+      const cx = (sumX / hullPts.length) * width;
+      const cy = (sumY / hullPts.length) * height;
       let areaLabel = el.label || '';
       if (options.homographyResult) {
-        const mPts = pts.map((p) => canvasToCourtMeters(p, options.homographyResult!.H_inv));
+        const mPts = hullPts.map((p) => canvasToCourtMeters(p, options.homographyResult!.H_inv));
         const areaM2 = polygonAreaShoelace(mPts);
         areaLabel = `Kompak: ${areaM2.toFixed(1)} m²`;
       } else {
-        const areaNorm = polygonAreaShoelace(pts);
+        const areaNorm = polygonAreaShoelace(hullPts);
         areaLabel = `~${(areaNorm * 800).toFixed(1)} m²`;
       }
       if (areaLabel) {
@@ -2220,4 +2234,154 @@ function polygonAreaShoelace(pts: Point2D[]): number {
     area += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
   }
   return Math.abs(area) / 2;
+}
+
+/**
+ * Renders live vertices, rubber-band cursor line, and real-time m / m² readout
+ * for in-progress multi-point and click-move-click tools before finalization.
+ */
+export function renderInProgressDraftPreview(
+  ctx: CanvasRenderingContext2D,
+  el: DrawingElement,
+  cursorPt: Point2D | null,
+  width: number,
+  height: number,
+  homographyResult?: CalibrationResult | null
+) {
+  const pts = el.points;
+  if (pts.length === 0) return;
+
+  const color = el.color || '#00f0ff';
+  const scaleFactor = width / 1280;
+  const isPolygon = el.type === 'compactness-hull' || el.type === 'pressing-zone';
+  const previewPts = cursorPt ? [...pts, cursorPt] : [...pts];
+
+  ctx.save();
+
+  // Live polygon fill & closing guide once 3+ corners exist (placed + cursor)
+  if (isPolygon && previewPts.length >= 3) {
+    const polyPts = el.type === 'compactness-hull' ? convexHull2D(previewPts) : previewPts;
+    ctx.beginPath();
+    ctx.moveTo(polyPts[0].x * width, polyPts[0].y * height);
+    for (let i = 1; i < polyPts.length; i++) {
+      ctx.lineTo(polyPts[i].x * width, polyPts[i].y * height);
+    }
+    ctx.closePath();
+    ctx.fillStyle = hexToRgba(color, 0.16);
+    ctx.fill();
+  }
+
+  // Solid segments connecting placed points
+  if (pts.length >= 2) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x * width, pts[0].y * height);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x * width, pts[i].y * height);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3 * scaleFactor;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  // Rubber-band dashed segment from last placed point to live mouse cursor
+  if (cursorPt) {
+    const last = pts[pts.length - 1];
+    ctx.beginPath();
+    ctx.moveTo(last.x * width, last.y * height);
+    ctx.lineTo(cursorPt.x * width, cursorPt.y * height);
+    if (isPolygon && pts.length >= 2) {
+      ctx.lineTo(pts[0].x * width, pts[0].y * height);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2 * scaleFactor;
+    ctx.setLineDash([7 * scaleFactor, 5 * scaleFactor]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Live distance readout on distance-line & player-link
+    if (el.type === 'distance-line' || el.type === 'player-link') {
+      const p1 = { x: last.x * width, y: last.y * height };
+      const p2 = { x: cursorPt.x * width, y: cursorPt.y * height };
+      const distPx = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (distPx > 6) {
+        const distText = homographyResult
+          ? `${getCalibratedDistanceMeters(last, cursorPt, homographyResult.H_inv).toFixed(1)}m`
+          : `~${(distPx / (width * 0.05)).toFixed(1)}m`;
+        const mx = (p1.x + p2.x) / 2;
+        const my = (p1.y + p2.y) / 2;
+        ctx.font = `bold ${Math.round(12 * scaleFactor)}px monospace`;
+        const tw = ctx.measureText(distText).width;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.fillRect(mx - tw / 2 - 7 * scaleFactor, my - 11 * scaleFactor, tw + 14 * scaleFactor, 22 * scaleFactor);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5 * scaleFactor;
+        ctx.strokeRect(mx - tw / 2 - 7 * scaleFactor, my - 11 * scaleFactor, tw + 14 * scaleFactor, 22 * scaleFactor);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(distText, mx, my);
+      }
+    }
+  }
+
+  // Vertex anchor dots + highlight close-target on first vertex
+  pts.forEach((p, idx) => {
+    const px = p.x * width;
+    const py = p.y * height;
+    const isCloseTarget =
+      isPolygon &&
+      pts.length >= 3 &&
+      idx === 0 &&
+      cursorPt &&
+      Math.hypot(cursorPt.x - p.x, cursorPt.y - p.y) < 0.035;
+    if (isCloseTarget) {
+      ctx.beginPath();
+      ctx.arc(px, py, 10 * scaleFactor, 0, Math.PI * 2);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.5 * scaleFactor;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(px, py, 5 * scaleFactor, 0, Math.PI * 2);
+    ctx.fillStyle = idx === 0 ? color : '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = idx === 0 ? '#ffffff' : color;
+    ctx.lineWidth = 2 * scaleFactor;
+    ctx.stroke();
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Computes the convex outer boundary (Andrew's monotone chain) so compactness
+ * polygons never self-intersect regardless of player click order.
+ */
+export function convexHull2D(points: Point2D[]): Point2D[] {
+  if (points.length <= 3) return points;
+  const sorted = [...points].sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+  const cross = (o: Point2D, a: Point2D, b: Point2D) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+  const lower: Point2D[] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: Point2D[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  const hull = [...lower, ...upper];
+  return hull.length >= 3 ? hull : points;
 }

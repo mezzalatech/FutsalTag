@@ -380,6 +380,7 @@ pub fn run() {
             ai_tracker::detect_player_boxes_range_onnx,
             ai_tracker::run_multi_player_tracking_onnx,
             ai_tracker::track_single_player_onnx,
+            ai_tracker::track_multi_points_onnx,
             ai_tracker::track_guided_anchors_onnx,
             player_segmentation::check_seg_model_status,
             player_segmentation::segment_players_in_frame_onnx,

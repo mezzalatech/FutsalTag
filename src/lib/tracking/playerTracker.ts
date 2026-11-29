@@ -417,7 +417,7 @@ export function getElementPointsAtTime(el: DrawingElement, time: number): Point2
 export function isElementVisibleAtTime(
   el: DrawingElement,
   time: number,
-  eps: number = 0.015
+  eps: number = 0.025
 ): boolean {
   if (typeof el.timeStart === 'number' && time < el.timeStart - eps) return false;
   if (typeof el.timeEnd === 'number' && time > el.timeEnd + eps) return false;
@@ -432,6 +432,7 @@ export function getElementLifespanOpacity(
   fadeSec: number = 0.2
 ): number {
   if (!isElementVisibleAtTime(el, time)) return 0;
+  if (fadeSec <= 0.005) return 1;
 
   const start = typeof el.timeStart === 'number' ? el.timeStart : (clipStart ?? 0);
   const end = typeof el.timeEnd === 'number' ? el.timeEnd : (clipEnd ?? Infinity);

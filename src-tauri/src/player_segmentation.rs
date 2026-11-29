@@ -62,8 +62,11 @@ pub fn resolve_seg_model_path(app: Option<&tauri::AppHandle>) -> Option<PathBuf>
 
 fn load_seg_session(model_path: &Path) -> Result<(Session, u32, u32), String> {
     let env = get_ort_env()?;
+    let threads = crate::ai_tracker::recommended_onnx_intra_threads();
     let session = Session::builder(env)
         .map_err(|e| format!("Gagal membuat ONNX session builder segmentasi: {}", e))?
+        .with_intra_threads(threads)
+        .map_err(|e| format!("Gagal mengatur thread ONNX segmentasi: {}", e))?
         .commit_from_file(model_path)
         .map_err(|e| format!("Gagal memuat model segmentasi '{}': {}", model_path.display(), e))?;
 

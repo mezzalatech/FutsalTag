@@ -147,10 +147,19 @@ fn model_variant_label(path: &Path) -> &'static str {
     }
 }
 
+pub(crate) fn recommended_onnx_intra_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 4))
+        .unwrap_or(2)
+}
+
 fn load_yolox_session(model_path: &Path) -> Result<(Session, u32, u32), String> {
     let env = get_ort_env()?;
+    let threads = recommended_onnx_intra_threads();
     let session = Session::builder(env)
         .map_err(|e| format!("Gagal membuat ONNX session builder: {}", e))?
+        .with_intra_threads(threads)
+        .map_err(|e| format!("Gagal mengatur thread ONNX: {}", e))?
         .commit_from_file(model_path)
         .map_err(|e| format!("Gagal memuat model YOLOX '{}': {}", model_path.display(), e))?;
 
@@ -3099,5 +3108,8 @@ mod tests {
         let kfs = track_floor_anchor_by_camera_pan(&frames, &grids, 1, 0.5, 0.4, "both");
         assert_eq!(kfs.len(), 3);
         assert!((kfs[1].x - 0.5).abs() < 1e-4 && (kfs[1].y - 0.4).abs() < 1e-4);
+
+        let threads = recommended_onnx_intra_threads();
+        assert!(threads >= 1 && threads <= 4);
     }
 }

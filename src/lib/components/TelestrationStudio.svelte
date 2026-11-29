@@ -875,6 +875,9 @@
     }
   }
 
+  let lastIdleDrawAtMs = 0;
+  let lastIdleDrawSig = "";
+
   function renderLoop() {
     if (videoEl && !videoEl.paused) {
       currentTime = videoEl.currentTime;
@@ -933,7 +936,27 @@
       }
     }
 
-    drawCanvas();
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const isActivelyAnimating = Boolean(
+      (videoEl && !videoEl.paused) ||
+        isPlaying ||
+        isPreviewing ||
+        isFreezeActive ||
+        inProgressDrawing ||
+        isDraggingSelected ||
+        activeCornerDrag ||
+        activeCurveControl ||
+        activePointDragIdx !== null ||
+        isResizingSingle ||
+        isLiveFollowDrag,
+    );
+    const sig = `${currentTime.toFixed(3)}|${drawings.length}|${selectedElementId ?? ""}|${activeTool}|${hoveredPlayerBoxIdx ?? ""}|${isPitchCalibrated}|${projectStore.chromaFloorConfig.enabled}|${detectedFrameBoxes.length}`;
+
+    if (isActivelyAnimating || sig !== lastIdleDrawSig || nowMs - lastIdleDrawAtMs >= 140) {
+      lastIdleDrawSig = sig;
+      lastIdleDrawAtMs = nowMs;
+      drawCanvas();
+    }
     rafId = requestAnimationFrame(renderLoop);
   }
 
@@ -1136,6 +1159,7 @@
       selectedElementId,
       activeTool,
       isPaused: !isPlaying && !isPreviewing,
+      isRealtimePlayback: isPlaying && !isExportingClip,
       subtitleText: voiceoverTranscript,
       subtitleCues,
       burnSubtitle,
@@ -1688,7 +1712,7 @@
       return;
     }
 
-    // Single-click placement tools (Timer Overlay, 2D Mini Radar, Speed Tag fallback)
+    // Single-click placement tools (Timer Overlay, 2D Mini Radar, Speed Tag)
     if (
       activeTool === "timer-overlay" ||
       activeTool === "mini-radar" ||
@@ -1699,11 +1723,20 @@
         activeTool === "speed-tag"
           ? snapPointToDetectedPlayer(pt)
           : { point: pt, box: undefined };
+      const shouldTrackSpeed = activeTool === "speed-tag" && autoTrackOnClick;
+      const pinTime = parseFloat(currentTime.toFixed(3));
       const el: DrawingElement = {
         id: `${activeTool}-${Date.now()}`,
         type: activeTool,
         color: activeColor,
         points: [snapped.point],
+        keyframes: shouldTrackSpeed
+          ? [{ time: pinTime, x: snapped.point.x, y: snapped.point.y }]
+          : undefined,
+        manualPins: shouldTrackSpeed
+          ? [{ time: pinTime, x: snapped.point.x, y: snapped.point.y }]
+          : undefined,
+        isTracking: shouldTrackSpeed,
         ...getNewElementTimeRange(),
         isChromaFloor: isFloorBlend || isFloorElType(activeTool),
         animationStyle: "none",
@@ -1717,7 +1750,7 @@
       drawings = [...drawings, el];
       selectedElementId = el.id;
       rightPanelTab = "elements";
-      if (activeTool === "speed-tag" && snapped.box) {
+      if (shouldTrackSpeed) {
         trackElementBidirectional(el, currentTime, snapped.box);
       }
       return;

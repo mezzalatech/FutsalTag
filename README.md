@@ -1,60 +1,57 @@
-# ARF FutsalTag
+# ARF FutsalTag (`v0.2.6`)
 
-**Aplikasi Analisis Video Pertandingan Futsal, Telestrasi Broadcast & Papan Taktik Interaktif (Desktop macOS & Windows)**
+**Aplikasi Desktop Analisis Video Pertandingan Futsal, Telestrasi Broadcast AI & Papan Taktik Interaktif (Windows & macOS — 100% Offline Bundle)**
 
-ARF FutsalTag dibangun menggunakan **Tauri v2 (Rust)** dan **Svelte 5 (TypeScript)** khusus untuk alur kerja pelatih dan analis futsal berstandar lapangan FIFA ($40\text{m} \times 20\text{m}$).
+ARF FutsalTag dibangun menggunakan **Tauri v2 (Rust)**, **Svelte 5 (Runes & TypeScript)**, **FFmpeg / FFprobe**, dan **ONNX Runtime (`ort`)** khusus untuk alur kerja pelatih dan analis futsal berstandar lapangan FIFA ($40\text{m} \times 20\text{m}$).
+
+- **Download Installer Terbaru (`.exe`, `.msi`, `.dmg`):** [GitHub Releases](https://github.com/mezzalatech/FutsalTag/releases/latest)
+- **Buku Panduan Pengguna (PDF Bergambar):** [Buku_Panduan_ARF_FutsalTag_v0.2.0.pdf](./Buku_Panduan_ARF_FutsalTag_v0.2.0.pdf)
 
 ---
 
 ## Fitur Utama
 
-### 1. Tagging & Klip Pertandingan Futsal (Arsitektur 2-Tier Momen Sports + Once Sport)
-- **Workspace 2-Tier Profesional**: Sidebar kiri fokus pada tombol **`TAG`** (mode **Kontinu Start → Stop** & **1-Klik**) serta chip **`LABEL`**, video bersih di tengah dengan **Pinned Live Players Bar**, kanvas taktik spasial yang bisa ditarik/disembunyikan, daftar **`Klip | Playlist`** di kanan, dan **Linimasa full-width** di bagian bawah.
-- **Visual Coding Board Studio (`Action Pad`)**: Geser dan ubah ukuran tombol secara bebas, hubungkan garis relasi antar-tag (`links` saling mematikan otomatis saat tagging) maupun **Label → Tag** (`forTags`), atur `Exclusion Group`, hotkey kustom, serta impor/ekspor papan `.momen.json` (termasuk preset bawaan **`Futsal - Amril matrix 2`** dengan 68 tombol).
-- **Linimasa Full-Width & Trimming**: Menampilkan semua baris kategori papan aktif, zoom `1x–16x` (+ overview pan bar), pengaturan `Pre-Roll / Post-Roll`, serta seret tepi kiri/kanan klip langsung untuk memangkas durasi.
-- **Editor Metadata Taktis & Pemetaan Koordinat**: Pengaturan multi-pemain (roster terpadu), kategori aksi dari papan aktif, multi-label, hasil (*outcome*), rating, target penerima operan (*passing target*), serta **Mini-Court Coordinate Picker** ($40\text{m} \times 20\text{m}$).
-- **Matriks Silang Statistik**: Tabulasi silang interaktif **Tag × Pemain** dan **Tag × Label** lengkap dengan total durasi fase, pemutaran playlist berurutan per sel/baris/kolom, dan ekspor CSV.
+### 1. Project Hub, Impor Media & Kolaborasi Proyek (`.futsal`)
+- **3 Jalur Masuk Cepat:** *Analisis Pertandingan Penuh*, *Studio Telestrasi Singkat (OnlyDraw 1-Klip)*, dan *Papan Taktik Futsal (2D)*.
+- **Dukungan Sumber Video Lengkap:** Impor/gabung multi-video MP4, *Tagging Live* (Stopwatch tanpa video), Rekam Kamera / *Capture Card* (`LiveCameraCaptureStage`), hingga jembatan impor link online (`YouTube Bridge` / HLS `.m3u8` / `yt-dlp`).
+- **Kolaborasi & Relink Portabel:** Penyimpanan proyek tunggal `.futsal` + *Auto-save* setiap 60 detik, **Multi-Analyst Tag Merge** (gabung tag dari laptop lain dengan sinkronisasi detik *kickoff*), **Geser Waktu Tag**, dan **Relink Folder Massal**.
 
-### 2. Studio Telestrasi & AI Tracking
-- **12 Alat Gambar Telestrasi**: 3D Spotlight, Panah Lengkung (Curved Arrow), Panah Operan, Panah Lari (Dashed), Lingkaran Pemain, Radar Visi (FOV terarah), Area Kompak Tim (Convex Hull), Garis Jarak (Meter), Lensa Zoom (Magnifier), Silang Taktik (Player Cross), Catatan Teks, dan Marker Bebas.
-- **Kalibrasi Lapangan 3D (Homography DLT 4-Titik)**: Mengonversi koordinat layar ke meter riil lapangan FIFA ($40\text{m} \times 20\text{m}$) untuk pengukuran jarak dan luas area kompak tim ($m^2$).
-- **AI Multi-Player Detection (ONNX Runtime + YOLOX-Nano)**: Backend Rust (`ort`) mengekstrak frame via FFmpeg, mendeteksi pemain & bola dengan model Apache-2.0 `yolox_nano.onnx`, mengelompokkan tim berdasarkan warna jersey (2-means), dan menghasilkan keyframe otomatis.
-- **Visual Element Auto-Tracking (NCC + Histogram)**: Pelacakan posisi elemen terpilih di browser/canvas menggunakan *Normalized Cross-Correlation* + histogram warna dengan penghalusan EMA.
-- **Voiceover Audio Pelatih & Burn-In Video**: Perekaman suara mikrofon dan pembakaran seluruh grafis telestrasi + freeze-frame + mixing audio (`amix`) langsung ke MP4 lewat FFmpeg (dengan deteksi encoder hardware `h264_videotoolbox` / `h264_nvenc` dan fallback `libx264`).
+### 2. Workspace Tagging 2-Tier, Action Pad & Menit Bermain 4v4
+- **Workspace Cepat:** Panel **`TAG`** (mode *Kontinu Start → Stop* & *1-Klik*) dan **`LABEL`** di kiri, video bersih dengan *Pinned Live Players Bar*, daftar **`Klip | Playlist`** di kanan lengkap dengan filter (`Semua | H | A | ★ | 👍 | 👎`), serta **Linimasa full-width** (`1x–16x` zoom + *hover thumbnail scrubbing*).
+- **Pintasan `I` / `O` (`Tag Kosong`) & `Alt+U`:** Menandai rentang *In/Out* langsung membuat `Tag Kosong` ala Momen Sports (tanpa memaksa masuk ke kategori bawaan) untuk dilengkapi label/pemainnya nanti.
+- **Visual Coding Board Studio (`Action Pad`):** Atur tata letak & ukuran tombol bebas, buat garis relasi saling mematikan antar-tag, *Exclusion Group*, hotkey kustom, dan impor/ekspor `.momen.json`.
+- **Menit Bermain & Quartet 4v4 (`+/-`):** Catat pergantian pemain cepat (*rolling substitution*), lihat grafik batang *shift*, serta evaluasi kombinasi 4 pemain lapangan (`GF`, `GA`, `+/-`, `Shot OT`).
+- **Matriks Silang Statistik:** Tabulasi interaktif **Tag × Pemain** dan **Tag × Label** yang terhubung penuh ke custom board dengan pemutaran berurutan dan ekspor CSV.
 
-### 3. Playlist, Ekspor Multi-Format & Paket WhatsApp
-- **3 Mode Ekspor Playlist**: Gabung menjadi 1 video kompilasi (`merged_video`), ekspor klip terpisah (`separate_clips`), atau pengelompokan otomatis ke subfolder kategori (`grouped_folders`) di resolusi 1080p/720p.
-- **WhatsApp Player Exporter**: Kompilasi klip per pemain di resolusi 720p hemat ukuran (dengan opsi menyertakan telestrasi & voiceover).
-- **Single-File Project (`.futsal`)**: Penyimpanan dan pemuatan proyek JSON lengkap beserta roster, kalibrasi, tag, telestrasi, dan playlist via dialog file native Tauri.
+### 3. Studio Telestrasi Broadcast & AI Tracking Offline
+- **17+ Alat Gambar Taktis:** *3D Spotlight*, *Panah Lengkung / Operan / Lari / Dribble*, *Panah Parabolik 3D*, *Lingkaran Pemain (#)*, *Garis Formasi (Player Link)*, *Bayangan Pemain (Ghost)*, *Zona Taktik (Arsir Dinamis)*, *3D Wall Barrier (Dinding Blok)*, *Radar Visi (FOV)*, *Area Kompak Tim (Hull)*, *Garis Jarak (Meter)*, *Sudut Passing (Angle)*, *Kecepatan Lari (km/h)*, *Timer Transisi (4s)*, *2D Mini Radar Peta*, *Lensa Zoom (Magnifier)*, *Silang Taktik*, *Catatan Teks*, dan *Marker Bebas*.
+- **Pratinjau *Live* & Efek Broadcast:** Titik dan garis pratinjau mengikuti kursor sejak klik pertama; dilengkapi efek **Motion Comet Trail**, **3D Puddle Ripple**, pola **Hatched Zone**, *Multi Freeze-Frame Stops*, dan *Voiceover + Transkrip Whisper Offline*.
+- **Hybrid AI Tracking & Kalibrasi $40\text{m} \times 20\text{m}$:**
+  - Kalibrasi lapangan **Homography DLT 4-Titik** untuk pengukuran meter riil & luas area kompak ($m^2$).
+  - Deteksi pemain lokal (**`YOLOX-S` + SAHI** untuk pemindaian frame, **`YOLOX-Nano`** + Spatial NCC untuk pelacakan cepat dengan pembatasan thread CPU agar pemutaran video tetap lancar), **Shared-Frame Multi-Point Tracking** (termasuk mode *hybrid* pemain/lantai kamera untuk *Zona Taktik*), serta segmentasi siluet pemain (`u2netp.onnx`) & *Chroma-Key* lantai.
+  - Pembakaran grafis & animasi keyframe langsung ke MP4 melalui FFmpeg (`h264_nvenc` / `h264_videotoolbox` / `libx264`).
 
-### 4. Analitik Spasial, Ruang Ganti & Papan Taktik 2D
-- **Futsal Heatmap & Passing Network**: Peta panas deterministik dari `courtCoord`/zona serta jaringan operan nyata antar pemain dari `passTargetPlayer` atau transisi berurutan.
-- **Halftime Locker-Room Chalkboard**: Mode teater layar penuh dengan *auto-pause* saat menyentuh/menggambar, timer hitung mundur jeda babak (10m/15m), Undo, dan overlay telestrasi tersimpan.
-- **Papan Taktik Futsal 2D**: 4 pilihan lantai FIFA (Parket, Vinyl Biru, Rumput Sintetis, Dark Slate), preset formasi 3-1, 4-0, 2-2, Power Play 5v4, animasi multi-step, poligon zona pressing, dan ekspor PNG/PDF (`jsPDF`).
+### 4. Playlist, Studio Presentasi, Ekspor Multi-Format & Papan Taktik 2D
+- **3 Mode Ekspor Video + `9:16 Reels`:** Gabung jadi 1 video utuh, klip terpisah, atau dikelompokkan per folder kategori aksi di `1080p`/`720p`, serta **Ekspor Paket WhatsApp (<15 MB per pemain)**.
+- **Database Klub, Analitik Musim & Laporan Native `.xlsx`:** Manajemen roster klub & template impor/ekspor Excel `.xlsx`, analitik lintas pertandingan dalam satu musim, **Heatmap & Passing Network**, **Studio Presentasi Fullscreen**, dan **Ruang Ganti Chalkboard**.
+- **Papan Taktik 2D (`Coach Board`) & Training Session Planner:** 4 lantai lapangan FIFA + lantai kustom, formasi `3-1 Pivot`, `4-0 Flat`, `2-2 Box`, `Power Play 5v4`, animasi *multi-step* yang bisa diekspor langsung ke **Video MP4**, **PNG**, dan **PDF Drill**, serta penyusun sesi latihan lengkap (*Warm-up → Main → Finishing → Cool-down*).
 
 ---
 
 ## Tech Stack
-- **Desktop Framework:** Tauri v2 (Rust) + `@tauri-apps/plugin-dialog`
-- **AI Inference:** `ort` (ONNX Runtime) + `yolox_nano.onnx` (Apache-2.0)
-- **Media Engine:** FFmpeg & FFprobe CLI Bridge (normalisasi resolusi/fps/audio, hardware encoder detection, `amix`)
+- **Desktop & Media Engine:** Tauri v2 (Rust) + FFmpeg & FFprobe + `rust_xlsxwriter`
+- **AI Offline:** `ort` (ONNX Runtime) dengan `yolox_nano.onnx`, `yolox_s.onnx`, `u2netp.onnx`, dan `whisper-cli` (`ggml-base-q5_1.bin`)
 - **Frontend:** Svelte 5 (Runes), SvelteKit (`adapter-static`), TypeScript, Vite
 
 ---
 
-## Prasyarat & Menjalankan Aplikasi
-1. [Node.js](https://nodejs.org/) / [Bun](https://bun.sh/)
-2. [Rust & Cargo](https://rustup.rs/)
-3. [FFmpeg & FFprobe](https://ffmpeg.org/) (tersedia di `/opt/homebrew/bin`, `/usr/local/bin`, atau `PATH`)
+## Menjalankan & Membangun Installer Lokal
 
 ```bash
-npm install
-npm run check
-npm run tauri dev
+bun install
+bun run check
+bun run tauri dev
 ```
 
----
-
-## Roadmap Upgrade V2
-
-Rencana pengembangan lengkap tahap berikutnya untuk keempat pilar upgrade (Linimasa & Menit Bermain Futsal, Broadcast Chroma-Key & AI Tracking, Mode Presentasi & XML Interop, serta Database Klub & Season Analytics) tersedia pada dokumen [PLANNING_UPGRADE_V2.md](./PLANNING_UPGRADE_V2.md).
+- **Windows (`.exe` / `.msi`):** Jalankan `build-installer.bat` (memverifikasi aset offline via `scripts/prepare-offline-bundle.ps1`).
+- **macOS (`.dmg`):** Jalankan `bash build-macos-dmg.sh` atau otomatis lewat workflow GitHub Actions ([`.github/workflows/build-macos.yml`](./.github/workflows/build-macos.yml)) saat push ke `main` atau tag `v*`.

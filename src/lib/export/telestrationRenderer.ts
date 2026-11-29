@@ -34,6 +34,7 @@ export interface RenderExportOptions {
   selectedElementId?: string | null;
   activeTool?: DrawingToolType;
   isPaused?: boolean;
+  isRealtimePlayback?: boolean;
   subtitleText?: string | null;
   subtitleCues?: SubtitleCue[];
   burnSubtitle?: boolean;
@@ -46,6 +47,8 @@ let maskAlphaCanvas: HTMLCanvasElement | null = null;
 let floorLayerCanvas: HTMLCanvasElement | null = null;
 let samplePixelCanvas: HTMLCanvasElement | null = null;
 let silhouetteMaskCanvas: HTMLCanvasElement | null = null;
+let lastChromaMaskSig = '';
+let lastChromaMaskTime = -999;
 
 export function isFloorElType(type: DrawingToolType): boolean {
   return (
@@ -152,12 +155,30 @@ export function applyFloorChromaMask(
   chromaConfig: ChromaFloorConfig,
   detectedBoxes?: DetectedPlayerBox[],
   maskW: number = 480,
-  maskH: number = 270
+  maskH: number = 270,
+  sampleTimeSec?: number,
+  allowMaskCache: boolean = false
 ) {
   if (typeof document === 'undefined' || !videoEl || videoEl.videoWidth <= 0) return;
 
   if (!maskSampleCanvas) maskSampleCanvas = document.createElement('canvas');
   if (!maskAlphaCanvas) maskAlphaCanvas = document.createElement('canvas');
+
+  const sig = `${maskW}x${maskH}|${chromaConfig.targetRgb.join(',')}|${chromaConfig.tolerance}|${chromaConfig.feather}|${detectedBoxes?.length ?? 0}`;
+  if (
+    allowMaskCache &&
+    sampleTimeSec !== undefined &&
+    sig === lastChromaMaskSig &&
+    Math.abs(sampleTimeSec - lastChromaMaskTime) < 0.055 &&
+    maskAlphaCanvas.width === maskW &&
+    maskAlphaCanvas.height === maskH
+  ) {
+    floorCtx.save();
+    floorCtx.globalCompositeOperation = 'destination-in';
+    floorCtx.drawImage(maskAlphaCanvas, 0, 0, width, height);
+    floorCtx.restore();
+    return;
+  }
 
   if (maskSampleCanvas.width !== maskW || maskSampleCanvas.height !== maskH) {
     maskSampleCanvas.width = maskW;
@@ -214,6 +235,8 @@ export function applyFloorChromaMask(
     }
 
     aCtx.putImageData(alphaImg, 0, 0);
+    lastChromaMaskSig = sig;
+    lastChromaMaskTime = sampleTimeSec ?? -999;
     floorCtx.save();
     floorCtx.globalCompositeOperation = 'destination-in';
     floorCtx.drawImage(maskAlphaCanvas, 0, 0, width, height);
@@ -438,8 +461,10 @@ export function renderDrawingsToCanvas(
             effectiveOpts.videoEl,
             effectiveOpts.chromaConfig,
             effectiveOpts.detectedBoxes,
-            Math.min(640, width),
-            Math.min(360, height)
+            effectiveOpts.isRealtimePlayback ? Math.min(360, width) : Math.min(640, width),
+            effectiveOpts.isRealtimePlayback ? Math.min(202, height) : Math.min(360, height),
+            currentTime,
+            Boolean(effectiveOpts.isRealtimePlayback)
           );
         }
         ctx.drawImage(floorLayerCanvas, 0, 0, width, height);

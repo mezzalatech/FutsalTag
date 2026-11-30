@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { getHeaderSlotContext } from "$lib/utils/headerSlot";
   import {
     projectStore,
     isTauriDesktop,
@@ -98,6 +99,12 @@
     Link2,
   } from "lucide-svelte";
 
+  const headerSlot = getHeaderSlotContext();
+  $effect(() => {
+    headerSlot?.set(studioTopBar);
+    return () => headerSlot?.clear(studioTopBar);
+  });
+
   // --- REFS & STATE ---
   let videoEl = $state<HTMLVideoElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
@@ -166,6 +173,29 @@
   let speedSegments = $state<SpeedSegment[]>([]);
   let selectedSpeedSegmentId = $state<string | null>(null);
   let appendCleanReplay = $state<boolean>(false);
+  let savedClipSnapshot = "";
+
+  function getEditableTelestrationSnapshot(): string {
+    return JSON.stringify({
+      drawings,
+      pauseDuration,
+      voiceoverAudio,
+      voiceoverTranscript,
+      subtitleCues,
+      burnSubtitle,
+      freezeTime,
+      freezeStops,
+      speedSegments,
+      appendCleanReplay,
+    });
+  }
+
+  function saveIfChangedSilently() {
+    if (!activeClip) return;
+    if (getEditableTelestrationSnapshot() !== savedClipSnapshot) {
+      handleSave(true);
+    }
+  }
   const selectedFreezeStop = $derived(
     freezeStops.find((s) => s.id === selectedFreezeStopId) ?? null,
   );
@@ -565,11 +595,12 @@
       videoEl.currentTime = clip.startTime;
     }
     syncCanvasSize();
+    savedClipSnapshot = getEditableTelestrationSnapshot();
   }
 
   function selectClipInTelestrator(clip: VideoTagEvent) {
     if (activeClip && activeClip.id !== clip.id) {
-      handleSave(true);
+      saveIfChangedSilently();
     }
     projectStore.activeClipForDrawing = clip;
     loadClipState(clip, true);
@@ -693,7 +724,7 @@
     }
 
     return () => {
-      handleSave(true);
+      saveIfChangedSilently();
       window.removeEventListener("resize", syncCanvasSize);
       window.removeEventListener("keydown", onKeyDown);
       resizeObserver?.disconnect();
@@ -706,7 +737,9 @@
   });
 
   onDestroy(() => {
-    handleSave(true);
+    if (activeClip && getEditableTelestrationSnapshot() !== savedClipSnapshot) {
+      handleSave(true);
+    }
     if (freezeInterval) clearInterval(freezeInterval);
     if (rafId !== null) cancelAnimationFrame(rafId);
     if (videoEl) videoEl.playbackRate = 1.0;
@@ -2678,6 +2711,7 @@
         appendCleanReplay,
       },
     );
+    savedClipSnapshot = getEditableTelestrationSnapshot();
     if (!silent) {
       exportNotice = "Telestrasi, subtitle, slow-mo & titik freeze-frame disimpan!";
       setTimeout(() => (exportNotice = null), 2500);
@@ -3415,97 +3449,88 @@
   }
 </script>
 
-<div class="telestration-studio">
-  <!-- TOP STUDIO HEADER -->
-  <header class="studio-header">
-    <div class="header-left">
-      <button
-        class="btn-back"
-        onclick={handleBackToTagging}
-        title="Kembali ke Workspace Tagging"
-      >
-        <ArrowLeft size={15} />
-        <span>Tagging</span>
-      </button>
-
-      {#if activeClip}
-        <div class="clip-badge-info">
-          <span
-            class="clip-cat-badge"
-            style="background-color: {activeClip.color}"
-          >
-            {activeClip.category}
-          </span>
-          <span class="clip-name-text" title={getClipDisplayTitle(activeClip)}
-            >{getClipDisplayTitle(activeClip)}</span
-          >
-          <span class="clip-time-text">
-            [{activeClip.startTime.toFixed(1)}s - {activeClip.endTime.toFixed(
-              1,
-            )}s]
-          </span>
-        </div>
-      {/if}
-    </div>
-
-    <div class="header-right">
-      <button
-        class="btn-undo"
-        onclick={undoLastDrawing}
-        title="Batalkan gambar terakhir (Undo)"
-      >
-        <RotateCcw size={14} />
-        <span>Undo</span>
-      </button>
-      <button
-        class="btn-clear"
-        onclick={clearAllDrawings}
-        title="Hapus semua coretan"
-      >
-        <Trash2 size={14} />
-        <span>Hapus</span>
-      </button>
-      <button
-        class="btn-save"
-        onclick={() => handleSave()}
-        title="Simpan coretan telestrasi"
-      >
-        <Check size={14} />
-        <span>Simpan</span>
-      </button>
-      {#if projectStore.onlyDrawMode}
-        <button
-          type="button"
-          class="btn-export-direct"
-          style="background:rgba(16,185,129,0.2);border-color:#10b981;color:#6ee7b7;"
-          onclick={() => {
-            handleSave(true);
-            projectStore.promoteOnlyDrawToFullProject();
-          }}
-          title="Keluar dari Mode OnlyDraw dan lanjutkan ke Timeline Tagging Penuh"
+{#snippet studioTopBar()}
+  <div class="header-left">
+    {#if activeClip}
+      <div class="clip-badge-info">
+        <span
+          class="clip-cat-badge"
+          style="background-color: {activeClip.color}"
         >
-          <span>Mode OnlyDraw · Buka Tagging</span>
-        </button>
-      {/if}
+          {activeClip.category}
+        </span>
+        <span class="clip-name-text" title={getClipDisplayTitle(activeClip)}
+          >{getClipDisplayTitle(activeClip)}</span
+        >
+        <span class="clip-time-text">
+          [{activeClip.startTime.toFixed(1)}s - {activeClip.endTime.toFixed(
+            1,
+          )}s]
+        </span>
+      </div>
+    {/if}
+  </div>
+
+  <div class="header-right">
+    <button
+      class="btn-undo"
+      onclick={undoLastDrawing}
+      title="Batalkan gambar terakhir (Undo)"
+    >
+      <RotateCcw size={13} />
+      <span>Undo</span>
+    </button>
+    <button
+      class="btn-clear"
+      onclick={clearAllDrawings}
+      title="Hapus semua coretan"
+    >
+      <Trash2 size={13} />
+      <span>Hapus</span>
+    </button>
+    <button
+      class="btn-save"
+      onclick={() => handleSave()}
+      title="Simpan coretan telestrasi ke klip aktif"
+    >
+      <Check size={13} />
+      <span>Simpan Klip</span>
+    </button>
+    {#if projectStore.onlyDrawMode}
       <button
+        type="button"
         class="btn-export-direct"
-        onclick={handleDirectExportClip}
-        disabled={isExportingClip}
-        title="Ekspor klip ini dengan telestrasi terbakar ke format MP4"
+        style="background:rgba(16,185,129,0.2);border-color:#10b981;color:#6ee7b7;"
+        onclick={() => {
+          handleSave(true);
+          projectStore.promoteOnlyDrawToFullProject();
+        }}
+        title="Keluar dari Mode OnlyDraw dan lanjutkan ke Timeline Tagging Penuh"
       >
-        <Download size={14} />
-        <span>{isExportingClip ? "Merender..." : "Ekspor MP4"}</span>
+        <span>Mode OnlyDraw · Buka Tagging</span>
       </button>
-      <button
-        class="btn-save-next"
-        onclick={handleSaveAndNext}
-        title="Simpan & Klip Berikutnya"
-      >
-        <span>Lanjut</span>
-        <ArrowRight size={14} />
-      </button>
-    </div>
-  </header>
+    {/if}
+    <button
+      class="btn-export-direct"
+      onclick={handleDirectExportClip}
+      disabled={isExportingClip}
+      title="Ekspor klip ini dengan telestrasi terbakar ke format MP4"
+    >
+      <Download size={13} />
+      <span>{isExportingClip ? "Merender..." : "Ekspor MP4"}</span>
+    </button>
+    <button
+      class="btn-save-next"
+      onclick={handleSaveAndNext}
+      title="Simpan & Klip Berikutnya"
+    >
+      <span>Lanjut</span>
+      <ArrowRight size={13} />
+    </button>
+  </div>
+{/snippet}
+
+<div class="telestration-studio">
 
   <!-- WORKSPACE BODY (LEFT: TOOLS PALETTE, CENTER: VIDEO & CANVAS, RIGHT: ELEMENTS INSPECTOR) -->
   <div class="studio-body">
@@ -5201,51 +5226,13 @@
     overflow: hidden;
   }
 
-  /* HEADER */
-  .studio-header {
-    min-height: 48px;
-    height: auto;
-    background: linear-gradient(180deg, #0d1e38 0%, #091528 100%);
-    border-bottom: 1px solid #1a355d;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 14px;
-    gap: 10px;
-    box-sizing: border-box;
-    flex-shrink: 0;
-  }
-
   .header-left {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
     flex: 1;
     overflow: hidden;
-  }
-
-  .btn-back {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    background: rgba(14, 30, 56, 0.6);
-    border: 1px solid #1a355d;
-    color: #93c5fd;
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 11px;
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .btn-back:hover {
-    color: #ffffff;
-    border-color: #38bdf8;
-    background: rgba(56, 189, 248, 0.12);
   }
 
   .clip-badge-info {
@@ -5267,12 +5254,12 @@
   }
 
   .clip-name-text {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
     color: #f1f5f9;
     min-width: 0;
     flex: 1 1 auto;
-    max-width: 240px;
+    max-width: 210px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -5290,7 +5277,7 @@
   .header-right {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-shrink: 0;
     white-space: nowrap;
   }
@@ -5298,11 +5285,11 @@
   .btn-undo {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     background: #0f2444;
     border: 1px solid #1e3b68;
     color: #93c5fd;
-    padding: 5px 10px;
+    padding: 4px 8px;
     border-radius: 6px;
     font-size: 11px;
     font-weight: 600;
@@ -5321,11 +5308,11 @@
   .btn-clear {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     background: transparent;
     border: 1px solid #7f1d1d;
     color: #ef4444;
-    padding: 5px 10px;
+    padding: 4px 8px;
     border-radius: 6px;
     font-size: 11px;
     font-weight: 600;
@@ -5342,11 +5329,11 @@
   .btn-save {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     background-color: #0d1e38;
     border: 1px solid #1a355d;
     color: #93c5fd;
-    padding: 5px 10px;
+    padding: 4px 9px;
     border-radius: 6px;
     font-size: 11px;
     font-weight: 700;
@@ -5365,11 +5352,11 @@
   .btn-export-direct {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     background: linear-gradient(135deg, #059669, #047857);
     color: #ffffff;
     border: none;
-    padding: 5px 11px;
+    padding: 4px 9px;
     border-radius: 6px;
     font-size: 11px;
     font-weight: 700;
@@ -5394,11 +5381,11 @@
   .btn-save-next {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     background: linear-gradient(135deg, #0284c7, #2563eb);
     color: #ffffff;
     border: none;
-    padding: 5px 12px;
+    padding: 4px 10px;
     border-radius: 6px;
     font-size: 11px;
     font-weight: 700;
@@ -7018,7 +7005,6 @@
       min-height: 100%;
     }
 
-    .studio-header,
     .studio-scrubber-bar {
       flex-wrap: wrap;
       height: auto;

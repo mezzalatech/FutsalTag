@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { getHeaderSlotContext } from "$lib/utils/headerSlot";
   import {
     isTauriDesktop,
     parseYouTubeVideoId,
@@ -94,6 +95,12 @@
     Grid,
     List,
   } from "lucide-svelte";
+
+  const headerSlot = getHeaderSlotContext();
+  $effect(() => {
+    headerSlot?.set(taggingTopBar);
+    return () => headerSlot?.clear(taggingTopBar);
+  });
 
   // --- REFS & STATE ---
   let videoEl = $state<HTMLVideoElement | null>(null);
@@ -191,6 +198,7 @@
       showLeftPanel: true,
       showRightPanel: true,
       showLinimasa: true,
+      showPlayersBar: false,
       hasSavedHeight: false,
     };
     if (typeof localStorage === "undefined") return defaults;
@@ -246,6 +254,10 @@
           typeof p.showLinimasa === "boolean"
             ? p.showLinimasa
             : defaults.showLinimasa,
+        showPlayersBar:
+          typeof p.showPlayersBar === "boolean"
+            ? p.showPlayersBar
+            : defaults.showPlayersBar,
         hasSavedHeight,
       };
     } catch {
@@ -261,13 +273,20 @@
   let showLeftPanel = $state<boolean>(savedViewPrefs.showLeftPanel);
   let showRightPanel = $state<boolean>(savedViewPrefs.showRightPanel);
   let showLinimasa = $state<boolean>(savedViewPrefs.showLinimasa);
+  let showPlayersBar = $state<boolean>(savedViewPrefs.showPlayersBar);
   let showSpatialCanvas = $state<boolean>(savedViewPrefs.showSpatialCanvas);
   let spatialCanvasHeight = $state<number>(savedViewPrefs.spatialCanvasHeight);
   let showViewMenu = $state<boolean>(false);
+  let showToolsMenu = $state<boolean>(false);
   let viewBtnEl = $state<HTMLButtonElement | undefined>(undefined);
+  let toolsBtnEl = $state<HTMLButtonElement | undefined>(undefined);
   let viewMenuPos = $state<{ top: number; right: number }>({
     top: 76,
     right: 16,
+  });
+  let toolsMenuPos = $state<{ top: number; left: number }>({
+    top: 76,
+    left: 260,
   });
 
   $effect(() => {
@@ -285,6 +304,7 @@
           showLeftPanel,
           showRightPanel,
           showLinimasa,
+          showPlayersBar,
         }),
       );
     } catch {
@@ -309,10 +329,12 @@
       !showLeftPanel ||
       !showRightPanel ||
       !showLinimasa ||
-      !showSpatialCanvas,
+      !showSpatialCanvas ||
+      showPlayersBar,
   );
 
   function toggleViewMenu() {
+    showToolsMenu = false;
     if (!showViewMenu && viewBtnEl) {
       const rect = viewBtnEl.getBoundingClientRect();
       viewMenuPos = {
@@ -321,6 +343,18 @@
       };
     }
     showViewMenu = !showViewMenu;
+  }
+
+  function toggleToolsMenu() {
+    showViewMenu = false;
+    if (!showToolsMenu && toolsBtnEl) {
+      const rect = toolsBtnEl.getBoundingClientRect();
+      toolsMenuPos = {
+        top: Math.round(rect.bottom + 6),
+        left: Math.max(10, Math.min(Math.round(rect.left), window.innerWidth - 260)),
+      };
+    }
+    showToolsMenu = !showToolsMenu;
   }
 
   function resetTaggingViewPrefs() {
@@ -333,6 +367,7 @@
     showLeftPanel = true;
     showRightPanel = true;
     showLinimasa = true;
+    showPlayersBar = false;
   }
 
   let isResizingCanvas = $state<boolean>(false);
@@ -1495,8 +1530,9 @@
       }
 
       if (e.key === "Escape") {
-        if (showViewMenu) {
+        if (showViewMenu || showToolsMenu) {
           showViewMenu = false;
+          showToolsMenu = false;
           return;
         }
         if (showKickoffMenu) {
@@ -3165,6 +3201,156 @@
   let currentPlaylist = $derived(projectStore.playlists[0]);
 </script>
 
+{#snippet taggingTopBar()}
+  <div class="header-left">
+    <!-- WORKSPACE MODE SWITCHER -->
+    <nav class="subnav-segmented">
+      <button
+        class="subnav-btn"
+        class:active={workspaceSubTab === "tagging"}
+        onclick={() => (workspaceSubTab = "tagging")}
+        title="Video & Multi-Track Timeline"
+      >
+        <Film size={12} />
+        <span>Video</span>
+      </button>
+      <button
+        class="subnav-btn"
+        class:active={workspaceSubTab === "coding_board"}
+        onclick={() => (workspaceSubTab = "coding_board")}
+        title="Papan Tagging (Action Pad)"
+      >
+        <LayoutGrid size={12} />
+        <span>Action Pad</span>
+      </button>
+      <button
+        class="subnav-btn"
+        class:active={workspaceSubTab === "minutes"}
+        onclick={() => (workspaceSubTab = "minutes")}
+        title="Menit Bermain, Pergantian & Analisis Quartet 4v4"
+      >
+        <Timer size={12} />
+        <span>Menit</span>
+      </button>
+      <button
+        class="subnav-btn"
+        class:active={workspaceSubTab === "lineup"}
+        onclick={() => (workspaceSubTab = "lineup")}
+        title="Skuad Futsal 5v5"
+      >
+        <Users size={12} />
+        <span>Skuad</span>
+      </button>
+    </nav>
+
+    <!-- BOARD CONTROLS IN UNIFIED HEADER -->
+    {#if workspaceSubTab === "tagging"}
+      <div class="board-header-controls">
+        <select
+          class="hdr-board-select"
+          value={activeBoard.id}
+          onchange={(e) =>
+            projectStore.selectBoard(
+              (e.currentTarget as HTMLSelectElement).value,
+            )}
+          title="Pilih Papan Tombol Tagging"
+        >
+          {#each projectStore.boards as b}
+            <option value={b.id}>{b.name} ({b.buttons.length})</option>
+          {/each}
+        </select>
+
+        <input
+          bind:this={boardImportInputEl}
+          type="file"
+          accept=".json,.momen"
+          onchange={handleHeaderBoardFileChange}
+          style="display: none;"
+        />
+
+        <button
+          bind:this={toolsBtnEl}
+          type="button"
+          class="hdr-tool-btn hdr-tools-menu-btn"
+          class:active={showToolsMenu || autoDescribeAfterTag || isPhoneRemoteRunning}
+          onclick={toggleToolsMenu}
+          title="Menu Papan & Alat Tagging (Edit Papan, Tambah Tombol, Edit Klip, Impor/Ekspor, Auto-Edit, Geser Waktu, Gabung, Remote HP, Shortcut)"
+        >
+          <Edit3 size={11} />
+          <span>Papan &amp; Alat</span>
+          {#if autoDescribeAfterTag || isPhoneRemoteRunning}
+            <span class="tools-active-dot" aria-hidden="true"></span>
+          {/if}
+          <ChevronDown size={10} />
+        </button>
+
+        {#if activeContinuousList.length > 0}
+          <button
+            type="button"
+            class="hdr-tool-btn hdr-stop-btn has-live"
+            onclick={stopAllContinuousTags}
+            title="Matikan Semua Tag Kontinu Berjalan (Esc)"
+          >
+            <Square size={10} />
+            <span>Matikan ({activeContinuousList.length})</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          class="hdr-tool-btn"
+          disabled={!projectStore.canUndo}
+          onclick={handleUndoLastTag}
+          title={projectStore.lastUndoLabel
+            ? `Undo: ${projectStore.lastUndoLabel} (Ctrl+Z)`
+            : "Undo (Ctrl+Z)"}
+        >
+          <RotateCcw size={11} />
+        </button>
+
+        <button
+          type="button"
+          class="hdr-tool-btn"
+          disabled={!projectStore.canRedo}
+          onclick={handleRedoTags}
+          title={projectStore.lastRedoLabel
+            ? `Redo: ${projectStore.lastRedoLabel} (Ctrl+Y)`
+            : "Redo (Ctrl+Y)"}
+        >
+          <Redo2 size={11} />
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  <div class="header-right">
+    {#if workspaceSubTab === "tagging"}
+      <button
+        bind:this={viewBtnEl}
+        type="button"
+        class="btn-view-menu"
+        class:active={showViewMenu || isCustomViewActive}
+        onclick={toggleViewMenu}
+        title="Pengaturan Tampilan Papan & Panel (Momen Sports View)"
+      >
+        <SlidersHorizontal size={12} />
+        <span>Tampilan</span>
+        <ChevronDown size={10} />
+      </button>
+    {/if}
+
+    <!-- STATS MATRIX -->
+    <button
+      class="btn-stats-blue"
+      onclick={() => (showStatsMatrix = true)}
+      title="Buka Matriks Silang Statistik Futsal"
+    >
+      <Table size={12} />
+      <span>Matriks</span>
+    </button>
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="tagging-workspace"
@@ -3178,264 +3364,98 @@
     }
   }}
 >
-  <!-- SLIM TOP SUB-HEADER (34px) -->
-  <header class="tagging-header">
-    <div class="header-left">
-      <!-- WORKSPACE MODE SWITCHER -->
-      <nav class="subnav-segmented">
-        <button
-          class="subnav-btn"
-          class:active={workspaceSubTab === "tagging"}
-          onclick={() => (workspaceSubTab = "tagging")}
-          title="Video & Multi-Track Timeline"
-        >
-          <Film size={12} />
-          <span>Video</span>
-        </button>
-        <button
-          class="subnav-btn"
-          class:active={workspaceSubTab === "coding_board"}
-          onclick={() => (workspaceSubTab = "coding_board")}
-          title="Papan Tagging (Action Pad)"
-        >
-          <LayoutGrid size={12} />
-          <span>Action Pad</span>
-        </button>
-        <button
-          class="subnav-btn"
-          class:active={workspaceSubTab === "minutes"}
-          onclick={() => (workspaceSubTab = "minutes")}
-          title="Menit Bermain, Pergantian & Analisis Quartet 4v4"
-        >
-          <Timer size={12} />
-          <span>Menit</span>
-        </button>
-        <button
-          class="subnav-btn"
-          class:active={workspaceSubTab === "lineup"}
-          onclick={() => (workspaceSubTab = "lineup")}
-          title="Skuad Futsal 5v5"
-        >
-          <Users size={12} />
-          <span>Skuad</span>
-        </button>
-      </nav>
-
-      <!-- BOARD CONTROLS IN SLIM SUB-HEADER (MOMEN 2-TIER) -->
-      {#if workspaceSubTab === "tagging"}
-        <div class="board-header-controls">
-          <select
-            class="hdr-board-select"
-            value={activeBoard.id}
-            onchange={(e) =>
-              projectStore.selectBoard(
-                (e.currentTarget as HTMLSelectElement).value,
-              )}
-            title="Pilih Papan Tombol Tagging"
-          >
-            {#each projectStore.boards as b}
-              <option value={b.id}>{b.name} ({b.buttons.length})</option>
-            {/each}
-          </select>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-default-btn"
-            class:is-default={projectStore.defaultBoardId === activeBoard.id}
-            onclick={() => {
-              projectStore.setDefaultBoard(activeBoard.id);
-              notifyUser(`"${activeBoard.name}" ditetapkan sebagai Coding Board default`);
-            }}
-            title={projectStore.defaultBoardId === activeBoard.id
-              ? "Papan ini sudah menjadi Coding Board default"
-              : "Tetapkan papan ini sebagai Coding Board default"}
-          >
-            <Star size={11} />
-            <span>{projectStore.defaultBoardId === activeBoard.id ? "Default" : "Set Default"}</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-icon-compact"
-            onclick={handleHeaderImportBoard}
-            title="Impor Papan Tagging Momen (.momen.json / .json)"
-          >
-            <Upload size={11} />
-            <span>Impor</span>
-          </button>
-          <input
-            bind:this={boardImportInputEl}
-            type="file"
-            accept=".json,.momen"
-            onchange={handleHeaderBoardFileChange}
-            style="display: none;"
-          />
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-icon-compact"
-            onclick={handleExportBoardJson}
-            title="Ekspor Papan Aktif (.momen.json)"
-          >
-            <Download size={11} />
-            <span>Ekspor</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn"
-            onclick={() => openButtonInCodingBoard(null)}
-            title="Buka Visual Coding Board untuk mengedit tombol, posisi, & koneksi antar-tag"
-          >
-            <Edit3 size={11} />
-            <span>Edit Papan</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn"
-            onclick={handleHeaderAddNewButton}
-            title="Tambah Tombol Tag baru lalu edit di Visual Coding Board"
-          >
-            <Plus size={11} />
-            <span>Tombol</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-stop-btn"
-            class:has-live={activeContinuousList.length > 0}
-            disabled={activeContinuousList.length === 0}
-            onclick={stopAllContinuousTags}
-            title="Matikan Semua Tag Kontinu Berjalan (Esc)"
-          >
-            <Square size={10} />
-            <span>Matikan ({activeContinuousList.length})</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn"
-            disabled={!projectStore.canUndo}
-            onclick={handleUndoLastTag}
-            title={projectStore.lastUndoLabel
-              ? `Undo: ${projectStore.lastUndoLabel} (Ctrl+Z)`
-              : "Undo (Ctrl+Z)"}
-          >
-            <RotateCcw size={11} />
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn"
-            disabled={!projectStore.canRedo}
-            onclick={handleRedoTags}
-            title={projectStore.lastRedoLabel
-              ? `Redo: ${projectStore.lastRedoLabel} (Ctrl+Y)`
-              : "Redo (Ctrl+Y)"}
-          >
-            <Redo2 size={11} />
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-auto-btn"
-            class:active={autoDescribeAfterTag}
-            onclick={() => {
-              autoDescribeAfterTag = !autoDescribeAfterTag;
-              if (typeof localStorage !== "undefined") {
-                localStorage.setItem(
-                  "futsaltag_auto_describe_after_tag",
-                  autoDescribeAfterTag ? "1" : "0",
-                );
-              }
-            }}
-            title="Otomatis buka form Edit Tag, Label & Pemain setiap selesai menandai klip"
-          >
-            <Edit3 size={10} />
-            <span>Auto-Edit</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-icon-compact"
-            disabled={projectStore.tags.length === 0}
-            onclick={() => (showShiftTimesModal = true)}
-            title="Geser timestamp semua klip (Shift Action Times) untuk sinkronisasi video/stopwatch"
-          >
-            <Clock size={11} />
-            <span>Geser Waktu</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-icon-compact"
-            onclick={() => (showMergeProjectModal = true)}
-            title="Gabung tag dari laptop/analis lain dengan sinkronisasi kickoff"
-          >
-            <GitMerge size={11} />
-            <span>Gabung Tag</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-auto-btn hdr-icon-compact"
-            class:active={isPhoneRemoteRunning}
-            onclick={() => (showPhoneRemoteModal = true)}
-            title="Tagging langsung dari HP/Tablet lewat Wi-Fi (QR Code tanpa instal aplikasi)"
-          >
-            <Smartphone size={11} />
-            <span>{isPhoneRemoteRunning ? "Remote ON" : "Remote HP"}</span>
-          </button>
-
-          <button
-            type="button"
-            class="hdr-tool-btn hdr-icon-compact"
-            onclick={() => (showShortcutsModal = true)}
-            title="Atur Shortcut & Hotkey Keyboard (Tekan ?)"
-          >
-            <Keyboard size={11} />
-            <span>Shortcut</span>
-          </button>
-        </div>
-      {/if}
+  {#if lastTaggedNotification}
+    <div class="notification-pill" role="status">
+      <CheckCircle size={12} class="text-emerald-400" />
+      <span>{lastTaggedNotification}</span>
     </div>
+  {/if}
 
-    <!-- NOTIFICATION TOAST -->
-    {#if lastTaggedNotification}
-      <div class="notification-pill">
-        <CheckCircle size={12} class="text-emerald-400" />
-        <span>{lastTaggedNotification}</span>
-      </div>
-    {/if}
-
-    <div class="header-right">
-      {#if workspaceSubTab === "tagging"}
-        <button
-          bind:this={viewBtnEl}
-          type="button"
-          class="btn-view-menu"
-          class:active={showViewMenu || isCustomViewActive}
-          onclick={toggleViewMenu}
-          title="Pengaturan Tampilan Papan & Panel (Momen Sports View)"
-        >
-          <SlidersHorizontal size={12} />
-          <span>Tampilan</span>
-          <ChevronDown size={10} />
-        </button>
-      {/if}
-
-      <!-- DEDICATED EDIT KLIP INSPECTOR (USES ACTIVE BOARD TAGS, NEVER CREATES DUMMY) -->
+  {#if showToolsMenu && workspaceSubTab === "tagging"}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div
+      class="view-menu-backdrop"
+      onclick={() => (showToolsMenu = false)}
+      role="presentation"
+    ></div>
+    <div
+      class="tools-menu-popover"
+      style="top: {toolsMenuPos.top}px; left: {toolsMenuPos.left}px;"
+      role="dialog"
+      aria-label="Menu Papan & Alat Tagging"
+    >
+      <div class="vm-label">Papan Tagging</div>
       <button
-        class="btn-label-menu"
+        type="button"
+        class="tm-item"
+        onclick={() => {
+          showToolsMenu = false;
+          openButtonInCodingBoard(null);
+        }}
+      >
+        <Edit3 size={12} />
+        <span>Edit Papan (Action Pad)</span>
+      </button>
+      <button
+        type="button"
+        class="tm-item"
+        onclick={() => {
+          showToolsMenu = false;
+          handleHeaderAddNewButton();
+        }}
+      >
+        <Plus size={12} />
+        <span>Tambah Tombol Tag Baru</span>
+      </button>
+      <button
+        type="button"
+        class="tm-item"
+        class:active={projectStore.defaultBoardId === activeBoard.id}
+        onclick={() => {
+          projectStore.setDefaultBoard(activeBoard.id);
+          showToolsMenu = false;
+          notifyUser(`"${activeBoard.name}" ditetapkan sebagai Coding Board default`);
+        }}
+      >
+        <Star size={12} />
+        <span>{projectStore.defaultBoardId === activeBoard.id ? "Papan Default Aktif" : "Tetapkan Sebagai Default"}</span>
+      </button>
+      <button
+        type="button"
+        class="tm-item"
+        onclick={() => {
+          showToolsMenu = false;
+          handleHeaderImportBoard();
+        }}
+      >
+        <Upload size={12} />
+        <span>Impor Papan (.momen / .json)</span>
+      </button>
+      <button
+        type="button"
+        class="tm-item"
+        onclick={() => {
+          showToolsMenu = false;
+          handleExportBoardJson();
+        }}
+      >
+        <Download size={12} />
+        <span>Ekspor Papan (.momen.json)</span>
+      </button>
+
+      <div class="tm-sep"></div>
+      <div class="vm-label">Alat Tagging</div>
+
+      <button
+        type="button"
+        class="tm-item"
         disabled={projectStore.tags.length === 0}
         onclick={() => {
+          showToolsMenu = false;
           const target =
             targetExistingClip ||
             projectStore.tags[projectStore.tags.length - 1];
-          if (target) {
-            openTagEditor(target);
-          }
+          if (target) openTagEditor(target);
         }}
         title={projectStore.tags.length > 0
           ? "Edit metadata klip terpilih (atau klik 2x klip / linimasa)"
@@ -3445,27 +3465,75 @@
         <span>Edit Klip</span>
       </button>
 
-      <!-- STATS MATRIX -->
       <button
-        class="btn-stats-blue"
-        onclick={() => (showStatsMatrix = true)}
-        title="Buka Matriks Silang Statistik Futsal"
+        type="button"
+        class="tm-item"
+        class:active={autoDescribeAfterTag}
+        onclick={() => {
+          autoDescribeAfterTag = !autoDescribeAfterTag;
+          if (typeof localStorage !== "undefined") {
+            localStorage.setItem(
+              "futsaltag_auto_describe_after_tag",
+              autoDescribeAfterTag ? "1" : "0",
+            );
+          }
+        }}
       >
-        <Table size={12} />
-        <span>Matriks</span>
+        <Edit3 size={12} />
+        <span>Auto-Edit Setelah Tag</span>
+        <span class="tm-badge">{autoDescribeAfterTag ? "ON" : "OFF"}</span>
       </button>
-
-      <!-- NEXT STEP -->
       <button
-        class="btn-next-step"
-        onclick={() => projectStore.setStage("telestrator")}
-        title="Lanjut ke Studio Telestrasi"
+        type="button"
+        class="tm-item"
+        disabled={projectStore.tags.length === 0}
+        onclick={() => {
+          showToolsMenu = false;
+          showShiftTimesModal = true;
+        }}
       >
-        <span>Telestrasi</span>
-        <ArrowRight size={12} />
+        <Clock size={12} />
+        <span>Geser Waktu Semua Klip</span>
+      </button>
+      <button
+        type="button"
+        class="tm-item"
+        onclick={() => {
+          showToolsMenu = false;
+          showMergeProjectModal = true;
+        }}
+      >
+        <GitMerge size={12} />
+        <span>Gabung Tag Analis Lain</span>
+      </button>
+      <button
+        type="button"
+        class="tm-item"
+        class:active={isPhoneRemoteRunning}
+        onclick={() => {
+          showToolsMenu = false;
+          showPhoneRemoteModal = true;
+        }}
+      >
+        <Smartphone size={12} />
+        <span>Remote HP (Wi-Fi / QR)</span>
+        {#if isPhoneRemoteRunning}
+          <span class="tm-badge on">ON</span>
+        {/if}
+      </button>
+      <button
+        type="button"
+        class="tm-item"
+        onclick={() => {
+          showToolsMenu = false;
+          showShortcutsModal = true;
+        }}
+      >
+        <Keyboard size={12} />
+        <span>Shortcut Keyboard (?)</span>
       </button>
     </div>
-  </header>
+  {/if}
 
   {#if showViewMenu && workspaceSubTab === "tagging"}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -3614,6 +3682,16 @@
           >
             <span>Linimasa Bawah</span>
             <span class="vm-check">{#if showLinimasa}<Check size={11} />{/if}</span>
+          </button>
+          <button
+            type="button"
+            class="vm-toggle-row"
+            style="grid-column: 1 / -1;"
+            class:on={showPlayersBar}
+            onclick={() => (showPlayersBar = !showPlayersBar)}
+          >
+            <span>Bar Pemain Cepat</span>
+            <span class="vm-check">{#if showPlayersBar}<Check size={11} />{/if}</span>
           </button>
         </div>
       </div>
@@ -4007,6 +4085,7 @@
               {/if}
             </div>
 
+            {#if showPlayersBar}
             <!-- PINNED LIVE PLAYERS BAR (DIRECTLY UNDER VIDEO) -->
             <div class="pinned-players-bar">
               <div
@@ -4080,6 +4159,7 @@
                 />
               </div>
             </div>
+            {/if}
 
             {#if projectStore.secondaryAngles.length > 0}
               <div class="multi-angle-bar">
@@ -4142,8 +4222,38 @@
               </div>
             {/if}
 
-            <!-- MOMEN-STYLE TRANSPORT BAR -->
+            <!-- MOMEN-STYLE TRANSPORT BAR (2-TIER: FULL-WIDTH SCRUBBER + CONTROLS ROW) -->
             <div class="momen-transport-bar">
+              <div class="mtb-scrubber">
+                <input
+                  type="range"
+                  min="0"
+                  max={Math.max(duration, 0.1)}
+                  step="0.05"
+                  value={currentTime}
+                  style="--seek-pct: {duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0}%;"
+                  oninput={(e) =>
+                    seekTo(Number((e.currentTarget as HTMLInputElement).value))}
+                  onmousemove={handleScrubberMouseMove}
+                  onmouseleave={handleScrubberMouseLeave}
+                  class="video-range-slider"
+                  aria-label="Posisi Video"
+                />
+                <span class="dur-total-lbl">{formatTime(duration)}</span>
+
+                <TimelineHoverThumbnail
+                  videoSrc={projectStore.onlineSourceType === "youtube" ? null : projectStore.videoSrc}
+                  hoverTime={scrubberHoverTime}
+                  visible={scrubberHoverVisible}
+                  anchorX={scrubberHoverX}
+                  anchorY={scrubberHoverY}
+                  matchClockLabel={projectStore.useMatchClock ? projectStore.formatMatchClock(scrubberHoverTime) : null}
+                  activeActionLabel={scrubberHoverActiveTag?.label}
+                  activeActionColor={scrubberHoverActiveTag?.color}
+                />
+              </div>
+
+              <div class="mtb-controls-row">
               <div class="mtb-left">
                 <button
                   type="button"
@@ -4152,9 +4262,9 @@
                   title="Play/Pause (Spasi)"
                 >
                   {#if isPlaying}
-                    <Pause size={15} />
+                    <Pause size={14} />
                   {:else}
-                    <Play size={15} />
+                    <Play size={14} />
                   {/if}
                 </button>
                 <button
@@ -4395,37 +4505,11 @@
                   {/if}
                 </div>
 
-                <span class="play-status-pill" class:running={isPlaying || reverseRate > 0}>
-                  ● {reverseRate > 0 ? `◀ -${reverseRate}x` : isSoftwareFastForward ? `⏩ ${playbackRate}x` : isPlaying ? "jalan" : "jeda"}
-                </span>
-              </div>
-
-              <div class="mtb-scrubber">
-                <input
-                  type="range"
-                  min="0"
-                  max={Math.max(duration, 0.1)}
-                  step="0.05"
-                  value={currentTime}
-                  oninput={(e) =>
-                    seekTo(Number((e.currentTarget as HTMLInputElement).value))}
-                  onmousemove={handleScrubberMouseMove}
-                  onmouseleave={handleScrubberMouseLeave}
-                  class="video-range-slider"
-                  aria-label="Posisi Video"
-                />
-                <span class="dur-total-lbl">{formatTime(duration)}</span>
-
-                <TimelineHoverThumbnail
-                  videoSrc={projectStore.onlineSourceType === "youtube" ? null : projectStore.videoSrc}
-                  hoverTime={scrubberHoverTime}
-                  visible={scrubberHoverVisible}
-                  anchorX={scrubberHoverX}
-                  anchorY={scrubberHoverY}
-                  matchClockLabel={projectStore.useMatchClock ? projectStore.formatMatchClock(scrubberHoverTime) : null}
-                  activeActionLabel={scrubberHoverActiveTag?.label}
-                  activeActionColor={scrubberHoverActiveTag?.color}
-                />
+                {#if reverseRate > 0 || isSoftwareFastForward}
+                  <span class="play-status-pill running">
+                    ● {reverseRate > 0 ? `◀ -${reverseRate}x` : `⏩ ${playbackRate}x`}
+                  </span>
+                {/if}
               </div>
 
               <div class="mtb-right">
@@ -4530,6 +4614,7 @@
                     max="1"
                     step="0.05"
                     value={projectStore.videoMuted ? 0 : projectStore.videoVolume}
+                    style="--vol-pct: {projectStore.videoMuted ? 0 : Math.round(projectStore.videoVolume * 100)}%;"
                     oninput={(e) =>
                       projectStore.setVideoVolume(
                         parseFloat((e.currentTarget as HTMLInputElement).value),
@@ -4583,26 +4668,8 @@
                   </button>
                 {/if}
               </div>
+              </div>
             </div>
-
-            {#if !showSpatialCanvas}
-              <button
-                type="button"
-                class="canvas-collapsed-bar"
-                onclick={() => (showSpatialCanvas = true)}
-              >
-                <ChevronUp size={12} />
-                <span
-                  >Papan kanvas disembunyikan. Klik di sini untuk menampilkan.
-                  Tombol kiri & keyboard tetap berjalan.</span
-                >
-                {#if activeContinuousList.length > 0}
-                  <span class="dock-live-pill"
-                    >● {activeContinuousList.length} Merekam</span
-                  >
-                {/if}
-              </button>
-            {/if}
             </div>
 
             <!-- OPEN / COLLAPSIBLE SPATIAL PITCH CANVAS UNDER TRANSPORT OR SIDE-DOCKED -->
@@ -5568,21 +5635,6 @@
       sans-serif;
   }
 
-  /* SLIM TOP SUB-HEADER (34px) */
-  .tagging-header {
-    min-height: 34px;
-    height: 34px;
-    background: linear-gradient(180deg, #0b172a 0%, #070e1c 100%);
-    border-bottom: 1px solid #1a355d;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 12px;
-    box-sizing: border-box;
-    flex-shrink: 0;
-    gap: 8px;
-  }
-
   .header-left {
     display: flex;
     align-items: center;
@@ -5615,7 +5667,7 @@
     padding: 2px 6px;
     border-radius: 5px;
     outline: none;
-    max-width: 155px;
+    max-width: 145px;
     flex-shrink: 0;
   }
 
@@ -5705,28 +5757,35 @@
 
   /* NOTIFICATION PILL */
   .notification-pill {
+    position: fixed;
+    top: 50px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 900;
+    pointer-events: none;
     display: flex;
     align-items: center;
     gap: 5px;
-    background-color: rgba(16, 185, 129, 0.15);
-    border: 1px solid rgba(16, 185, 129, 0.4);
-    color: #34d399;
-    padding: 2px 10px;
+    background-color: rgba(6, 78, 59, 0.92);
+    border: 1px solid rgba(16, 185, 129, 0.55);
+    color: #ecfdf5;
+    padding: 4px 12px;
     border-radius: 20px;
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 600;
     white-space: nowrap;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
     animation: fadeIn 0.2s ease;
   }
 
   @keyframes fadeIn {
     from {
       opacity: 0;
-      transform: translateY(-4px);
+      transform: translate(-50%, -4px);
     }
     to {
       opacity: 1;
-      transform: translateY(0);
+      transform: translate(-50%, 0);
     }
   }
 
@@ -5736,34 +5795,6 @@
     gap: 6px;
     flex-shrink: 0;
     white-space: nowrap;
-  }
-
-  .btn-label-menu {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    background: #0f2444;
-    border: 1px solid #1e3b68;
-    color: #38bdf8;
-    padding: 3px 9px;
-    border-radius: 5px;
-    font-size: 10px;
-    font-weight: 700;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .btn-label-menu:hover:not(:disabled) {
-    background: #163666;
-    border-color: #38bdf8;
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
-  }
-
-  .btn-label-menu:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
   }
 
   .btn-stats-blue {
@@ -5787,29 +5818,6 @@
     background-color: #123456;
     border-color: #38bdf8;
     color: #ffffff;
-  }
-
-  .btn-next-step {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    background: linear-gradient(135deg, #0284c7, #2563eb);
-    color: #ffffff;
-    border: 1px solid #38bdf8;
-    padding: 3px 10px;
-    border-radius: 5px;
-    font-size: 10px;
-    font-weight: 700;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    box-shadow: 0 2px 10px rgba(2, 132, 199, 0.35);
-    transition: all 0.15s ease;
-  }
-
-  .btn-next-step:hover {
-    background: linear-gradient(135deg, #0369a1, #1d4ed8);
-    box-shadow: 0 4px 14px rgba(2, 132, 199, 0.5);
   }
 
   /* WORKSPACE MAIN */
@@ -6619,35 +6627,105 @@
     font-size: 9px;
   }
 
-  /* CLEAN MOMEN TRANSPORT BAR UNDER VIDEO */
+  /* CLEAN MOMEN TRANSPORT BAR UNDER VIDEO (2-TIER) */
   .momen-transport-bar {
-    height: 36px;
-    min-height: 36px;
+    height: auto;
     background: #091322;
     border-bottom: 1px solid #1a355d;
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 6px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 3px 8px 4px;
     flex-shrink: 0;
+    overflow: visible;
+  }
+
+  .mtb-scrubber {
+    width: 100%;
+    height: 16px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .video-range-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: 4px;
+    border-radius: 999px;
+    background: linear-gradient(
+      to right,
+      #ef4444 var(--seek-pct, 0%),
+      rgba(148, 163, 184, 0.28) var(--seek-pct, 0%)
+    );
+    outline: none;
+    cursor: pointer;
+  }
+
+  .video-range-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 2px solid #ef4444;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    cursor: pointer;
+    transition: transform 0.12s ease;
+  }
+
+  .video-range-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.18);
+  }
+
+  .video-range-slider::-moz-range-thumb {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 2px solid #ef4444;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    cursor: pointer;
+  }
+
+  .dur-total-lbl {
+    font-family: "Fira Code", monospace;
+    font-size: 9.5px;
+    color: #94a3b8;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .mtb-controls-row {
+    width: 100%;
+    min-height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
     overflow-x: auto;
     scrollbar-width: none;
   }
 
-  .momen-transport-bar::-webkit-scrollbar {
+  .mtb-controls-row::-webkit-scrollbar {
     display: none;
   }
 
   .mtb-left {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-shrink: 0;
   }
 
   .btn-momen-play {
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
     background: linear-gradient(135deg, #ef4444, #dc2626);
     border: 1px solid #fca5a5;
@@ -6679,28 +6757,6 @@
     background: rgba(16, 185, 129, 0.18);
     border-color: #10b981;
     color: #34d399;
-  }
-
-  .mtb-scrubber {
-    flex: 1;
-    min-width: 70px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .video-range-slider {
-    flex: 1;
-    accent-color: #ef4444;
-    height: 4px;
-    cursor: pointer;
-  }
-
-  .dur-total-lbl {
-    font-family: "Fira Code", monospace;
-    font-size: 9px;
-    color: #94a3b8;
-    white-space: nowrap;
   }
 
   .mtb-right {
@@ -6839,9 +6895,40 @@
   }
 
   .vol-range-slider {
-    width: 52px;
+    -webkit-appearance: none;
+    appearance: none;
+    width: 46px;
+    min-width: 0;
     height: 4px;
-    accent-color: #38bdf8;
+    border-radius: 999px;
+    background: linear-gradient(
+      to right,
+      #38bdf8 var(--vol-pct, 100%),
+      rgba(148, 163, 184, 0.28) var(--vol-pct, 100%)
+    );
+    outline: none;
+    cursor: pointer;
+  }
+
+  .vol-range-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 1.5px solid #38bdf8;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+    cursor: pointer;
+  }
+
+  .vol-range-slider::-moz-range-thumb {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 1.5px solid #38bdf8;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
     cursor: pointer;
   }
 
@@ -6941,29 +7028,6 @@
   .canvas-resize-handle.vertical .resize-pill {
     width: 2px;
     height: 36px;
-  }
-
-  .canvas-collapsed-bar {
-    height: 22px;
-    min-height: 22px;
-    width: 100%;
-    background: #081223;
-    border: none;
-    border-top: 1px solid #162e54;
-    color: #93c5fd;
-    font-size: 9px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .canvas-collapsed-bar:hover {
-    color: #ffffff;
-    background: #0d1e38;
   }
 
   .linimasa-bottom-tier {
@@ -8085,8 +8149,10 @@
       display: none;
     }
     .momen-transport-bar {
+      padding: 4px 6px;
+    }
+    .mtb-controls-row {
       gap: 4px;
-      padding: 0 6px;
     }
     .btn-draw-quick span,
     .btn-canvas-toggle span {
@@ -8099,13 +8165,6 @@
       overflow-y: auto;
       height: auto;
       min-height: 100%;
-    }
-
-    .tagging-header {
-      height: auto;
-      flex-wrap: wrap;
-      padding: 6px 10px;
-      gap: 6px;
     }
 
     .workspace-main,
@@ -8142,10 +8201,8 @@
       max-height: 360px;
     }
 
-    .momen-transport-bar {
+    .mtb-controls-row {
       flex-wrap: wrap;
-      height: auto;
-      padding: 6px 8px;
       gap: 6px;
     }
 
@@ -8572,5 +8629,92 @@
   .vm-reset-btn:hover {
     border-color: #38bdf8;
     color: #ffffff;
+  }
+
+  .hdr-tools-menu-btn.active {
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+
+  .tools-active-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #10b981;
+    flex-shrink: 0;
+  }
+
+  .tools-menu-popover {
+    position: fixed;
+    z-index: 160;
+    width: 248px;
+    background: #091426;
+    border: 1px solid #26487a;
+    border-radius: 10px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    color: #e2e8f0;
+  }
+
+  .tools-menu-popover .vm-label {
+    padding: 2px 6px 2px;
+  }
+
+  .tm-sep {
+    height: 1px;
+    background: #162e54;
+    margin: 4px 2px;
+  }
+
+  .tm-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #cbd5e1;
+    text-align: left;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+
+  .tm-item:hover:not(:disabled) {
+    background: #102442;
+    color: #ffffff;
+  }
+
+  .tm-item:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .tm-item.active {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #7dd3fc;
+  }
+
+  .tm-badge {
+    margin-left: auto;
+    font-size: 9px;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.18);
+    color: #94a3b8;
+  }
+
+  .tm-badge.on,
+  .tm-item.active .tm-badge {
+    background: rgba(16, 185, 129, 0.22);
+    color: #34d399;
   }
 </style>

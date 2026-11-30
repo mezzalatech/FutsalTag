@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+  import { getHeaderSlotContext } from "$lib/utils/headerSlot";
   import {
     projectStore,
     isTauriDesktop,
@@ -12,7 +13,6 @@
     Pause,
     SkipForward,
     SkipBack,
-    ArrowLeft,
     ArrowRight,
     Film,
     Download,
@@ -117,6 +117,12 @@
   let newSlideSubtitle = $state("");
   let newSlideBgColor = $state("#0f172a");
   let rightPanelTab = $state<"deck" | "export">("deck");
+  const headerSlot = getHeaderSlotContext();
+  $effect(() => {
+    headerSlot?.set(hubTopBar);
+    return () => headerSlot?.clear(hubTopBar);
+  });
+
   let showMoreExportMenu = $state(false);
 
   const activeDeck = $derived(projectStore.activeDeck);
@@ -490,6 +496,10 @@
     const canvasEl = presentationTelCanvasEl;
     if (!clip || !frameEl || !canvasEl) return;
 
+    const needsRaf = isPlayingPresentation || isPreviewFreezing;
+    const _overlayDeps = `${clip.key}|${clip.useTelestration}|${clip.tag.drawings?.length ?? 0}|${isPreviewReplayPass}`;
+    void _overlayDeps;
+
     let active = true;
     let rafId: number | null = null;
 
@@ -518,17 +528,23 @@
     }
 
     syncPresentationCanvasSize();
+    drawPresentationOverlay();
     const ro = new ResizeObserver(() => {
-      if (active) syncPresentationCanvasSize();
+      if (active) {
+        syncPresentationCanvasSize();
+        drawPresentationOverlay();
+      }
     });
     ro.observe(frameEl);
 
-    const loop = () => {
-      if (!active) return;
-      drawPresentationOverlay();
+    if (needsRaf) {
+      const loop = () => {
+        if (!active) return;
+        drawPresentationOverlay();
+        rafId = requestAnimationFrame(loop);
+      };
       rafId = requestAnimationFrame(loop);
-    };
-    rafId = requestAnimationFrame(loop);
+    }
 
     return () => {
       active = false;
@@ -1300,53 +1316,44 @@
   }
 </script>
 
+{#snippet hubTopBar()}
+  <div class="header-left">
+    <span class="hub-main-title">Presentasi &amp; Ekspor Video</span>
+  </div>
+
+  <div class="header-right">
+    <div class="hd-more-anchor">
+      <button
+        type="button"
+        class="btn-csv"
+        onclick={(e) => {
+          e.stopPropagation();
+          showMoreExportMenu = !showMoreExportMenu;
+        }}
+      >
+        <FileSpreadsheet size={14} />
+        <span>Ekspor Lain</span>
+        <ChevronDown size={12} />
+      </button>
+      {#if showMoreExportMenu}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div class="hd-dropdown" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+          <button type="button" class="hd-dd-item" onclick={() => { showMoreExportMenu = false; exportCSVStats(); }}>
+            <FileSpreadsheet size={13} />
+            <span>Ekspor Rekap CSV</span>
+          </button>
+          <button type="button" class="hd-dd-item" onclick={() => { showMoreExportMenu = false; handleExportMatchPdf(); }}>
+            <Download size={13} />
+            <span>Laporan PDF (A4)</span>
+          </button>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 <svelte:window onclick={() => (showMoreExportMenu = false)} />
 <div class="playlist-export-hub">
-  <!-- TOP SUB-HEADER -->
-  <header class="hub-header">
-    <div class="header-left">
-      <button class="btn-back" onclick={() => projectStore.setStage("tagging")}>
-        <ArrowLeft size={16} />
-        <span>Kembali ke Tagging</span>
-      </button>
-      <div class="header-title-wrap">
-        <span class="hub-main-title">Presentasi &amp; Ekspor Video</span>
-        <span class="hub-sub-title"
-          >Kumpulkan klip dari pertandingan, lalu putar di TV atau jadikan satu video.</span
-        >
-      </div>
-    </div>
-
-    <div class="header-right">
-      <div class="hd-more-anchor">
-        <button
-          type="button"
-          class="btn-csv"
-          onclick={(e) => {
-            e.stopPropagation();
-            showMoreExportMenu = !showMoreExportMenu;
-          }}
-        >
-          <FileSpreadsheet size={15} />
-          <span>Ekspor Lain</span>
-          <ChevronDown size={13} />
-        </button>
-        {#if showMoreExportMenu}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <div class="hd-dropdown" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-            <button type="button" class="hd-dd-item" onclick={() => { showMoreExportMenu = false; exportCSVStats(); }}>
-              <FileSpreadsheet size={13} />
-              <span>Ekspor Rekap CSV</span>
-            </button>
-            <button type="button" class="hd-dd-item" onclick={() => { showMoreExportMenu = false; handleExportMatchPdf(); }}>
-              <Download size={13} />
-              <span>Laporan PDF (A4)</span>
-            </button>
-          </div>
-        {/if}
-      </div>
-    </div>
-  </header>
 
   <!-- MAIN BODY: MOMEN 3-COLUMN LAYOUT (CLIPS SOURCE | PREVIEW STAGE | PRESENTASI & EXPORT) -->
   <div class="hub-grid">
@@ -1539,7 +1546,12 @@
               src={activePreviewSrc}
               crossorigin="anonymous"
               class="pres-video"
-              onloadedmetadata={syncPresentationCanvasSize}
+              onloadedmetadata={() => {
+                syncPresentationCanvasSize();
+                drawPresentationOverlay();
+              }}
+              onloadeddata={drawPresentationOverlay}
+              onseeked={drawPresentationOverlay}
               ontimeupdate={handlePresentationTimeUpdate}
             ></video>
             <canvas bind:this={presentationTelCanvasEl} class="pres-tel-canvas"></canvas>
@@ -1571,6 +1583,7 @@
                 resumePreviewFromFreeze();
               } else if (isPlayingPresentation && presentationVideoEl) {
                 presentationVideoEl.pause();
+                previewVoiceAudio?.pause();
                 isPlayingPresentation = false;
               } else {
                 playPresentationItem(selectedItemIndex);
@@ -2233,76 +2246,20 @@
     overflow: hidden;
   }
 
-  /* HEADER (DEEP SAPPHIRE) */
-  .hub-header {
-    min-height: 50px;
-    height: auto;
-    background: linear-gradient(180deg, #0b172a 0%, #070e1c 100%);
-    border-bottom: 1px solid #1a355d;
-    box-shadow: 0 4px 16px rgba(2, 6, 23, 0.7);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 16px;
-    gap: 10px;
-    box-sizing: border-box;
-    flex-shrink: 0;
-  }
-
   .header-left {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
     flex: 1;
     overflow: hidden;
   }
 
-  .btn-back {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    background: #0f2444;
-    border: 1px solid #1e3b68;
-    color: #93c5fd;
-    padding: 5px 10px;
-    border-radius: 6px;
-    font-size: 11px;
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .btn-back:hover {
-    color: #ffffff;
-    border-color: #38bdf8;
-    background: #163666;
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
-  }
-
-  .header-title-wrap {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    overflow: hidden;
-  }
-
   .hub-main-title {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
     color: #f0f6fc;
     letter-spacing: 0.02em;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .hub-sub-title {
-    font-size: 10px;
-    color: #38bdf8;
-    font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2319,11 +2276,11 @@
   .btn-csv {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     background-color: #0d233a;
     border: 1px solid #1e4570;
     color: #38bdf8;
-    padding: 5px 11px;
+    padding: 4px 10px;
     border-radius: 6px;
     font-size: 11px;
     font-weight: 600;
@@ -2406,7 +2363,7 @@
     position: absolute;
     top: calc(100% + 6px);
     right: 0;
-    z-index: 80;
+    z-index: 330;
     min-width: 190px;
     background: #091322;
     border: 1px solid #1e4570;
@@ -3163,13 +3120,6 @@
       overflow-y: auto;
       height: auto;
       min-height: 100%;
-    }
-
-    .hub-header {
-      flex-wrap: wrap;
-      height: auto;
-      padding: 10px 12px;
-      gap: 8px;
     }
 
     .hub-grid {

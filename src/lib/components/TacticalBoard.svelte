@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { getHeaderSlotContext } from '$lib/utils/headerSlot';
   import {
     calculateViewportTransform,
     metersToPixels,
@@ -54,6 +55,12 @@
   import { invoke } from '@tauri-apps/api/core';
   import { isTauriDesktop } from '$lib/stores/projectStore.svelte';
   import TrainingPlannerModal from '$lib/components/TrainingPlannerModal.svelte';
+
+  const headerSlot = getHeaderSlotContext();
+  $effect(() => {
+    headerSlot?.set(tacticalTopBar);
+    return () => headerSlot?.clear(tacticalTopBar);
+  });
 
   // --- STATE ---
   let canvas: HTMLCanvasElement;
@@ -778,39 +785,33 @@
   }
 </script>
 
-<svelte:window onclick={() => (showExportMenu = false)} />
-
-<div class="tactical-board-root">
-  <!-- TOP TOOLBAR -->
-  <header class="top-bar">
-    <div class="drill-meta">
-      <div class="badge-futsal">FUTSAL TACTICS</div>
-      <input
-        type="text"
-        bind:value={drill.title}
-        class="drill-title-input"
-        placeholder="Judul Sesi Taktik Futsal..."
-      />
-      <select
-        class="select-clean"
-        title="Pilih Template Drill Futsal"
-        onchange={(e) => {
-          const val = (e.currentTarget as HTMLSelectElement).value;
-          if (val) handleLoadPresetDrill(val);
-        }}
-      >
-        <option value="">-- Preset Drill --</option>
-        {#each SAMPLE_FUTSAL_DRILLS as sd}
-          <option value={sd.id}>{sd.title}</option>
-        {/each}
-      </select>
-    </div>
+{#snippet tacticalTopBar()}
+  <div class="drill-meta">
+    <input
+      type="text"
+      bind:value={drill.title}
+      class="drill-title-input"
+      placeholder="Judul Sesi Taktik Futsal..."
+      title="Judul Sesi Taktik Futsal"
+    />
+    <select
+      class="select-clean select-preset"
+      title="Pilih Template Drill Futsal"
+      onchange={(e) => {
+        const val = (e.currentTarget as HTMLSelectElement).value;
+        if (val) handleLoadPresetDrill(val);
+      }}
+    >
+      <option value="">-- Preset Drill --</option>
+      {#each SAMPLE_FUTSAL_DRILLS as sd}
+        <option value={sd.id}>{sd.title}</option>
+      {/each}
+    </select>
 
     <!-- Pitch Surface Selector & Custom Field Upload -->
     <div class="surface-selector">
-      <Palette size={14} class="text-sky-400 mr-1.5" />
-      <span class="text-xs text-slate-400 mr-2">Lantai:</span>
-      <select bind:value={drill.surfaceType} class="select-clean">
+      <Palette size={12} class="text-sky-400 mr-1" />
+      <select bind:value={drill.surfaceType} class="select-clean select-surface" title="Jenis Permukaan Lapangan">
         <option value="wood">Parket Kayu (Liga Pro)</option>
         <option value="blue-vinyl">Vinyl Biru (FIFA World Cup)</option>
         <option value="green-turf">Rumput Sintetis</option>
@@ -820,16 +821,16 @@
           <option value="custom-image">Gambar Lapangan Kustom</option>
         {/if}
       </select>
-      <label class="btn-formation ml-1.5" title="Impor gambar lapangan / arena kustom (PNG/JPG)" style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;">
+      <label class="btn-formation" title="Impor gambar lapangan / arena kustom (PNG/JPG)" style="display:inline-flex;align-items:center;gap:4px;margin-left:4px;">
         <ImagePlus size={12} />
-        <span>Lapangan Kustom</span>
+        <span>Kustom</span>
         <input type="file" accept="image/*" style="display:none;" onchange={handleUploadCustomField} />
       </label>
     </div>
 
-    <!-- Formasi Selector & Session Planner + Export Dropdown -->
+    <!-- Formasi Selector -->
     <select
-      class="select-clean"
+      class="select-clean select-formation"
       title="Terapkan Formasi Futsal"
       onchange={(e) => {
         const val = (e.currentTarget as HTMLSelectElement).value;
@@ -844,51 +845,56 @@
         <option value={preset}>{preset}</option>
       {/each}
     </select>
+  </div>
 
-    <div class="export-actions">
+  <div class="export-actions">
+    <button
+      class="btn-action btn-planner"
+      onclick={() => (showTrainingPlanner = true)}
+      title="Buka Perencana Sesi Latihan Terstruktur (Warm-up, Main Part, Finishing & Ekspor PDF)"
+    >
+      <ClipboardList size={14} />
+      <span>Rencana Sesi</span>
+    </button>
+    <div class="tb-export-anchor">
       <button
-        class="btn-action btn-planner"
-        onclick={() => (showTrainingPlanner = true)}
-        title="Buka Perencana Sesi Latihan Terstruktur (Warm-up, Main Part, Finishing & Ekspor PDF)"
+        type="button"
+        class="btn-action btn-pdf"
+        onclick={(e) => {
+          e.stopPropagation();
+          showExportMenu = !showExportMenu;
+        }}
+        disabled={isExportingMp4}
+        title="Ekspor Video MP4, Gambar PNG, atau PDF Drill"
       >
-        <ClipboardList size={15} />
-        <span>Rencana Sesi</span>
+        <Download size={13} />
+        <span>{isExportingMp4 ? 'Merender...' : 'Ekspor'}</span>
+        <ChevronDown size={12} />
       </button>
-      <div class="tb-export-anchor">
-        <button
-          type="button"
-          class="btn-action btn-pdf"
-          onclick={(e) => {
-            e.stopPropagation();
-            showExportMenu = !showExportMenu;
-          }}
-          disabled={isExportingMp4}
-          title="Ekspor Video MP4, Gambar PNG, atau PDF Drill"
-        >
-          <Download size={14} />
-          <span>{isExportingMp4 ? 'Merender...' : 'Ekspor'}</span>
-          <ChevronDown size={13} />
-        </button>
-        {#if showExportMenu}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <div class="tb-export-dropdown" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-            <button type="button" class="tb-exp-item" onclick={() => { showExportMenu = false; handleExportMP4(); }} disabled={isExportingMp4}>
-              <Film size={13} />
-              <span>Video Animasi MP4</span>
-            </button>
-            <button type="button" class="tb-exp-item" onclick={() => { showExportMenu = false; handleExportPNG(); }}>
-              <Download size={13} />
-              <span>Gambar PNG</span>
-            </button>
-            <button type="button" class="tb-exp-item" onclick={() => { showExportMenu = false; handleExportPDF(); }}>
-              <FileText size={13} />
-              <span>Lembar Taktik PDF</span>
-            </button>
-          </div>
-        {/if}
-      </div>
+      {#if showExportMenu}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div class="tb-export-dropdown" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+          <button type="button" class="tb-exp-item" onclick={() => { showExportMenu = false; handleExportMP4(); }} disabled={isExportingMp4}>
+            <Film size={13} />
+            <span>Video Animasi MP4</span>
+          </button>
+          <button type="button" class="tb-exp-item" onclick={() => { showExportMenu = false; handleExportPNG(); }}>
+            <Download size={13} />
+            <span>Gambar PNG</span>
+          </button>
+          <button type="button" class="tb-exp-item" onclick={() => { showExportMenu = false; handleExportPDF(); }}>
+            <FileText size={13} />
+            <span>Lembar Taktik PDF</span>
+          </button>
+        </div>
+      {/if}
     </div>
-  </header>
+  </div>
+{/snippet}
+
+<svelte:window onclick={() => (showExportMenu = false)} />
+
+<div class="tactical-board-root">
 
   {#if mp4ExportStatus}
     <div class="mp4-status-bar">
@@ -1201,53 +1207,32 @@
     font-family: Inter, system-ui, -apple-system, sans-serif;
   }
 
-  /* TOP BAR */
-  .top-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 14px;
-    background-color: #1e293b;
-    border-bottom: 1px solid #334155;
-    gap: 8px;
-    min-height: 48px;
-    height: auto;
-    flex-shrink: 0;
-    box-sizing: border-box;
-  }
-
   .drill-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
-    flex: 1 1 200px;
-    min-width: 180px;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
-  .badge-futsal {
-    background: linear-gradient(135deg, #0284c7, #0369a1);
-    color: #ffffff;
-    font-size: 10px;
-    font-weight: 800;
-    padding: 3px 8px;
-    border-radius: 4px;
-    letter-spacing: 0.05em;
-    white-space: nowrap;
-    flex-shrink: 0;
+  .drill-meta::-webkit-scrollbar {
+    display: none;
   }
 
   .drill-title-input {
     background: transparent;
     border: 1px solid transparent;
     color: #ffffff;
-    font-size: 14px;
+    font-size: 12px;
     font-weight: 700;
-    padding: 4px 8px;
+    padding: 3px 7px;
     border-radius: 6px;
     width: 100%;
-    max-width: 240px;
-    min-width: 120px;
+    max-width: 160px;
+    min-width: 95px;
+    flex-shrink: 1;
   }
 
   .drill-title-input:hover,
@@ -1272,7 +1257,7 @@
     position: absolute;
     top: calc(100% + 6px);
     right: 0;
-    z-index: 80;
+    z-index: 330;
     min-width: 185px;
     background: #0f172a;
     border: 1px solid #334155;
@@ -1309,21 +1294,33 @@
     background-color: #0b172a;
     color: #cbd5e1;
     border: 1px solid #1a355d;
-    padding: 5px 10px;
+    padding: 4px 7px;
     border-radius: 6px;
-    font-size: 11px;
+    font-size: 10.5px;
     outline: none;
+    flex-shrink: 0;
+  }
+
+  .select-preset {
+    max-width: 130px;
+  }
+
+  .select-surface {
+    max-width: 135px;
+  }
+
+  .select-formation {
+    max-width: 105px;
   }
 
   .btn-formation {
     background-color: #0b172a;
     color: #93c5fd;
     border: 1px solid #1a355d;
-    padding: 4px 9px;
+    padding: 4px 8px;
     border-radius: 6px;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
-    margin-right: 4px;
     white-space: nowrap;
     flex-shrink: 0;
     cursor: pointer;
@@ -1804,10 +1801,6 @@
   }
 
   @media (max-width: 640px) {
-    .top-bar {
-      padding: 8px 10px;
-    }
-
     .export-actions {
       flex-wrap: wrap;
       white-space: normal;

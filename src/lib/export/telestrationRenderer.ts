@@ -165,7 +165,7 @@ export function applyFloorChromaMask(
   if (!maskSampleCanvas) maskSampleCanvas = document.createElement('canvas');
   if (!maskAlphaCanvas) maskAlphaCanvas = document.createElement('canvas');
 
-  const sig = `${maskW}x${maskH}|${chromaConfig.targetRgb.join(',')}|${chromaConfig.tolerance}|${chromaConfig.feather}|${detectedBoxes?.length ?? 0}`;
+  const sig = `${videoEl.currentSrc || ''}|${maskW}x${maskH}|${chromaConfig.targetRgb.join(',')}|${chromaConfig.tolerance}|${chromaConfig.feather}|${detectedBoxes?.length ?? 0}`;
   if (
     allowMaskCache &&
     sampleTimeSec !== undefined &&

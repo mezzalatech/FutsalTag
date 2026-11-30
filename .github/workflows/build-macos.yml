@@ -58,7 +58,7 @@ jobs:
       - name: Build ARF FutsalTag macOS DMG & Updater Bundle
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             bun run tauri build --target ${{ matrix.target }} --bundles app,dmg
@@ -143,7 +143,7 @@ jobs:
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
             bun run tauri build

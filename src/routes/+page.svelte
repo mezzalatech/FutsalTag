@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import "$lib/styles/design-system.css";
   import { projectStore } from "$lib/stores/projectStore.svelte";
+  import { setHeaderSlotContext } from "$lib/utils/headerSlot";
   import ProjectHub from "$lib/components/ProjectHub.svelte";
   import MatchTaggingWorkspace from "$lib/components/MatchTaggingWorkspace.svelte";
   import TelestrationStudio from "$lib/components/TelestrationStudio.svelte";
@@ -21,6 +22,7 @@
     BarChart3,
     FilePlus,
     ChevronDown,
+    Check,
     Link2,
     Pencil,
     XCircle,
@@ -29,12 +31,64 @@
     RefreshCw,
     FolderSymlink,
     GitMerge,
+    Sun,
+    Moon,
+    Contrast,
+    Crown,
   } from "lucide-svelte";
   import {
     checkForAppUpdate,
     installUpdateAndRelaunch,
     type Update,
   } from "$lib/utils/updater";
+
+  type AppTheme = "dark" | "soft" | "light" | "royal";
+  const THEME_STORAGE_KEY = "futsaltag_theme_v1";
+  const THEME_LABELS: Record<AppTheme, string> = {
+    dark: "Gelap",
+    soft: "Lembut",
+    light: "Terang",
+    royal: "Biru Emas",
+  };
+
+  function readSavedTheme(): AppTheme {
+    if (typeof localStorage === "undefined") return "dark";
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "soft" || saved === "dark" || saved === "royal") {
+        return saved;
+      }
+    } catch {}
+    return "dark";
+  }
+
+  let appTheme = $state<AppTheme>(readSavedTheme());
+
+  $effect(() => {
+    if (typeof document !== "undefined") {
+      if (appTheme === "dark") {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = appTheme;
+      }
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, appTheme);
+      } catch {}
+    }
+  });
+
+  function cycleAppTheme() {
+    appTheme =
+      appTheme === "dark"
+        ? "soft"
+        : appTheme === "soft"
+          ? "light"
+          : appTheme === "light"
+            ? "royal"
+            : "dark";
+  }
 
   let isChalkboardOpen = $state(false);
   let isHeatmapOpen = $state(false);
@@ -46,6 +100,29 @@
   let isShiftTimesOpen = $state(false);
   let isProjectMenuOpen = $state(false);
   let isProMenuOpen = $state(false);
+  let isStageMenuOpen = $state(false);
+  let headerSnippet = $state<Snippet | null>(null);
+
+  setHeaderSlotContext({
+    set: (s) => {
+      headerSnippet = s;
+    },
+    clear: (s) => {
+      if (headerSnippet === s) headerSnippet = null;
+    },
+  });
+
+  const STAGE_OPTIONS = [
+    { id: "hub", label: "Hub", title: "Hub Proyek", icon: FolderOpen },
+    { id: "tagging", label: "Tagging", title: "Tagging & Klip Pertandingan", icon: Scissors },
+    { id: "telestrator", label: "Telestrasi", title: "Studio Telestrasi & AI Tracking", icon: Sparkles },
+    { id: "playlist_export", label: "Presentasi", title: "Presentasi, Susun Klip & Ekspor Video", icon: Film },
+    { id: "coachboard", label: "Taktik 2D", title: "Papan Taktik 2D FIFA Futsal (40m x 20m)", icon: LayoutGrid },
+  ] as const;
+
+  const activeStageOption = $derived(
+    STAGE_OPTIONS.find((s) => s.id === projectStore.stage) ?? STAGE_OPTIONS[0],
+  );
   let isEditMetaOpen = $state(false);
   let metaTitle = $state("");
   let metaKind = $state<"match" | "training">("match");
@@ -146,6 +223,7 @@
     const onWindowClick = () => {
       if (isProjectMenuOpen) isProjectMenuOpen = false;
       if (isProMenuOpen) isProMenuOpen = false;
+      if (isStageMenuOpen) isStageMenuOpen = false;
     };
 
     window.addEventListener("keydown", onWindowKeyDown);
@@ -308,106 +386,78 @@
   {/await}
 {:else}
 <div class="app-container">
-  <!-- PRIMARY APP HEADER BAR -->
+  <!-- UNIFIED PRIMARY APP HEADER BAR (44px) -->
   <header class="app-header">
     <button
       type="button"
       class="brand"
-      onclick={() => projectStore.setStage("hub")}
-      title="Kembali ke Hub Proyek"
+      onclick={() => {
+        isStageMenuOpen = false;
+        projectStore.setStage("hub");
+      }}
+      title="ARF FutsalTag — Kembali ke Hub Proyek"
     >
       <img src="/logo.png" alt="ARF FutsalTag" class="brand-logo" />
-      <div class="brand-text">
-        <div class="brand-title-wrap">
-          <span class="brand-tag">ARF</span>
-          <span class="brand-title">FUTSALTAG</span>
-        </div>
-      </div>
     </button>
 
-    <!-- WORKFLOW STEPPER TABS -->
-    <nav class="workflow-stepper" aria-label="Alur Kerja Analisis">
-      <!-- STEP 1: HUB -->
-      <button
-        type="button"
-        class="step-btn"
-        class:active={projectStore.stage === "hub"}
-        onclick={() => projectStore.setStage("hub")}
-        title="Hub Proyek"
-      >
-        <FolderOpen size={14} />
-        <span class="step-label">Hub</span>
-      </button>
+    <!-- STAGE SWITCHER DROPDOWN (OPSI A) -->
+    <button
+      type="button"
+      class="stage-trigger"
+      class:coach-active={projectStore.stage === "coachboard"}
+      onclick={(e) => {
+        e.stopPropagation();
+        isProMenuOpen = false;
+        isProjectMenuOpen = false;
+        isStageMenuOpen = !isStageMenuOpen;
+      }}
+      title="Pindah Menu Utama ({activeStageOption.title})"
+      aria-haspopup="menu"
+      aria-expanded={isStageMenuOpen}
+    >
+      <activeStageOption.icon size={13} />
+      <span class="stage-trigger-label">{activeStageOption.label}</span>
+      {#if projectStore.stage === "tagging" && projectStore.tags.length > 0}
+        <span class="tab-counter-badge">{projectStore.tags.length}</span>
+      {/if}
+      <ChevronDown size={11} />
+    </button>
 
-      <!-- STEP 2: TAGGING & CLIPPING -->
-      <button
-        type="button"
-        class="step-btn"
-        class:active={projectStore.stage === "tagging"}
-        onclick={() => projectStore.setStage("tagging")}
-        title="Tagging & Klip Pertandingan"
-      >
-        <Scissors size={14} />
-        <span class="step-label">Tagging</span>
-        {#if projectStore.tags.length > 0}
-          <span class="tab-counter-badge">{projectStore.tags.length}</span>
-        {/if}
-      </button>
-
-      <!-- STEP 3: TELESTRATOR STUDIO -->
-      <button
-        type="button"
-        class="step-btn"
-        class:active={projectStore.stage === "telestrator"}
-        onclick={() => projectStore.setStage("telestrator")}
-        title="Studio Telestrasi & AI Tracking"
-      >
-        <Sparkles size={14} />
-        <span class="step-label">Telestrasi</span>
-      </button>
-
-      <!-- STEP 4: PRESENTASI & EXPORT -->
-      <button
-        type="button"
-        class="step-btn"
-        class:active={projectStore.stage === "playlist_export"}
-        onclick={() => projectStore.setStage("playlist_export")}
-        title="Presentasi, Susun Klip & Ekspor Video"
-      >
-        <Film size={14} />
-        <span class="step-label">Presentasi</span>
-      </button>
-
-      <div class="stepper-mode-divider"></div>
-
-      <!-- COACH BOARD TAB -->
-      <button
-        type="button"
-        class="step-btn coachboard-tab"
-        class:active={projectStore.stage === "coachboard"}
-        onclick={() => projectStore.setStage("coachboard")}
-        title="Papan Taktik 2D FIFA Futsal (40m x 20m)"
-      >
-        <LayoutGrid size={14} />
-        <span class="step-label">Taktik 2D</span>
-      </button>
-    </nav>
+    <!-- MIDDLE WORKSPACE CONTROL SLOT -->
+    <div class="header-workspace-slot">
+      {#if headerSnippet}
+        <span class="header-slot-sep" aria-hidden="true"></span>
+        {@render headerSnippet()}
+      {/if}
+    </div>
 
     <!-- RIGHT TOOLBAR GROUP -->
     <div class="header-right-group">
-      <!-- PROJECT FILE IO & PRO MENU -->
       <div class="header-badges">
-        {#if projectStore.lastAutoSaveAt}
-          <span class="autosave-pill" title="Cadangan otomatis proyek disimpan setiap 60 detik">
-            Auto-save {projectStore.lastAutoSaveAt}
-          </span>
-        {/if}
+        <button
+          type="button"
+          class="btn-header-io btn-theme-toggle"
+          title="Ganti Tema: Gelap → Lembut → Terang → Biru Emas (Saat ini: {THEME_LABELS[appTheme]})"
+          aria-label="Ganti Tema (Saat ini: {THEME_LABELS[appTheme]})"
+          onclick={cycleAppTheme}
+        >
+          {#if appTheme === "light"}
+            <Sun size={13} />
+          {:else if appTheme === "soft"}
+            <Contrast size={13} />
+          {:else if appTheme === "royal"}
+            <Crown size={13} />
+          {:else}
+            <Moon size={13} />
+          {/if}
+        </button>
         <button
           type="button"
           class="btn-header-io btn-pro-menu"
           title="Menu Alat Pro (Klub, Musim, Presentasi, Ruang Ganti, Heatmap, Paket WA)"
           onclick={(e) => {
             e.stopPropagation();
+            isStageMenuOpen = false;
             isProjectMenuOpen = false;
             isProMenuOpen = !isProMenuOpen;
           }}
@@ -422,6 +472,7 @@
           title="Menu Manajemen Proyek (Proyek Baru, Simpan Cepat, Terakhir Dibuka, Relink)"
           onclick={(e) => {
             e.stopPropagation();
+            isStageMenuOpen = false;
             isProMenuOpen = false;
             isProjectMenuOpen = !isProjectMenuOpen;
           }}
@@ -444,9 +495,10 @@
           type="button"
           class="btn-header-io btn-io-save"
           onclick={() => handleSaveProject(false)}
-          title={projectStore.currentProjectFilePath
+          title={(projectStore.currentProjectFilePath
             ? `Simpan Cepat ke ${projectStore.currentProjectFilePath} (Ctrl+S)`
-            : "Simpan Proyek (.futsal) (Ctrl+S)"}
+            : "Simpan Proyek (.futsal) (Ctrl+S)") +
+            (projectStore.lastAutoSaveAt ? ` · Auto-save ${projectStore.lastAutoSaveAt}` : "")}
         >
           <Save size={12} />
           <span>{projectStore.hasUnsavedChanges ? "Simpan*" : "Simpan"}</span>
@@ -454,6 +506,41 @@
       </div>
     </div>
   </header>
+
+  {#if isStageMenuOpen}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div
+      class="project-dropdown stage-dropdown"
+      role="menu"
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+    >
+      <div class="pd-sec-label">MENU UTAMA</div>
+      {#each STAGE_OPTIONS as opt (opt.id)}
+        {#if opt.id === "coachboard"}
+          <div class="pd-divider"></div>
+        {/if}
+        <button
+          type="button"
+          class="pd-item stage-item"
+          class:active={projectStore.stage === opt.id}
+          title={opt.title}
+          onclick={() => {
+            isStageMenuOpen = false;
+            projectStore.setStage(opt.id);
+          }}
+        >
+          <opt.icon size={13} />
+          <span>{opt.label}</span>
+          {#if opt.id === "tagging" && projectStore.tags.length > 0}
+            <span class="tab-counter-badge">{projectStore.tags.length}</span>
+          {:else if projectStore.stage === opt.id}
+            <Check size={12} />
+          {/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   {#if isProMenuOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -610,6 +697,10 @@
         <RefreshCw size={13} />
         <span>{isCheckingUpdate ? "Memeriksa Update..." : "Cek Update Aplikasi"}</span>
       </button>
+
+      {#if projectStore.lastAutoSaveAt}
+        <div class="pd-autosave-note">Auto-save terakhir: {projectStore.lastAutoSaveAt}</div>
+      {/if}
 
       {#if projectStore.recentProjects.length > 0}
         <div class="pd-divider"></div>
@@ -864,9 +955,10 @@
       );
   }
 
-  /* HEADER (DEEP SAPPHIRE BROADCAST) */
+  /* UNIFIED HEADER (DEEP SAPPHIRE BROADCAST) */
   .app-header {
-    height: 50px;
+    height: 44px;
+    min-height: 44px;
     background: linear-gradient(180deg, #0b172a 0%, #070e1c 100%);
     border-bottom: 1px solid #1a355d;
     box-shadow: 0 4px 20px -2px rgba(2, 6, 23, 0.8);
@@ -875,20 +967,19 @@
     gap: 8px;
     padding: 0 10px;
     box-sizing: border-box;
-    overflow: hidden;
-    z-index: 50;
+    overflow: visible;
+    position: relative;
+    z-index: 60;
     flex-shrink: 0;
   }
 
-  /* BRAND */
+  /* BRAND (LOGO ONLY) */
   .brand {
     display: flex;
     align-items: center;
-    gap: 8px;
     background: transparent;
     border: none;
     padding: 0;
-    text-align: left;
     user-select: none;
     cursor: pointer;
     flex-shrink: 0;
@@ -896,46 +987,16 @@
   }
 
   .brand:hover {
-    opacity: 0.92;
+    opacity: 0.9;
   }
 
   .brand-logo {
-    width: 32px;
-    height: 32px;
+    width: 30px;
+    height: 30px;
     object-fit: contain;
     display: block;
     flex-shrink: 0;
     filter: drop-shadow(0 1px 6px rgba(0, 0, 0, 0.45));
-  }
-
-  .brand-text {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .brand-title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-  }
-
-  .brand-title {
-    font-size: 13px;
-    font-weight: 900;
-    letter-spacing: 0.1em;
-    color: #f0f6fc;
-    line-height: 1.1;
-    white-space: nowrap;
-  }
-
-  .brand-tag {
-    font-size: 8px;
-    font-weight: 900;
-    background: linear-gradient(135deg, #0284c7, #38bdf8);
-    color: #060b14;
-    padding: 1px 4px;
-    border-radius: 3px;
-    letter-spacing: 0.05em;
   }
 
   .tab-counter-badge {
@@ -948,80 +1009,57 @@
     margin-left: 2px;
   }
 
-  /* WORKFLOW STEPPER */
-  .workflow-stepper {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    margin: 0 auto;
-    background-color: #0b1528;
-    padding: 3px 5px;
-    border-radius: 8px;
-    border: 1px solid #1a355d;
-    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
-    flex-shrink: 0;
-  }
-
-  .step-btn {
-    display: flex;
+  /* STAGE DROPDOWN TRIGGER (OPSI A) */
+  .stage-trigger {
+    display: inline-flex;
     align-items: center;
     gap: 5px;
-    background: transparent;
-    border: 1px solid transparent;
-    color: #94a3b8;
-    padding: 4px 9px;
+    background: linear-gradient(135deg, rgba(2, 132, 199, 0.28), rgba(37, 99, 235, 0.36));
+    border: 1px solid #38bdf8;
+    color: #ffffff;
+    padding: 4px 8px;
     border-radius: 6px;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
     white-space: nowrap;
     flex-shrink: 0;
     cursor: pointer;
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
+    transition: all 0.15s ease;
     user-select: none;
   }
 
-  .step-btn:hover {
-    color: #e2e8f0;
-    background-color: rgba(56, 189, 248, 0.08);
+  .stage-trigger:hover {
+    background: linear-gradient(135deg, rgba(2, 132, 199, 0.42), rgba(37, 99, 235, 0.5));
   }
 
-  .step-btn.active {
-    background: linear-gradient(
-      135deg,
-      rgba(2, 132, 199, 0.35),
-      rgba(37, 99, 235, 0.45)
-    );
-    border: 1px solid #38bdf8;
-    color: #ffffff;
-    box-shadow: 0 0 14px rgba(56, 189, 248, 0.3);
-  }
-
-  .stepper-mode-divider {
-    width: 1px;
-    height: 18px;
-    background-color: #1a355d;
-    margin: 0 3px;
-    flex-shrink: 0;
-  }
-
-  .coachboard-tab {
-    color: #34d399;
-  }
-
-  .coachboard-tab:hover {
-    color: #6ee7b7;
-    background-color: rgba(16, 185, 129, 0.08);
-  }
-
-  .coachboard-tab.active {
-    background: linear-gradient(
-      135deg,
-      rgba(16, 185, 129, 0.3),
-      rgba(6, 78, 59, 0.5)
-    );
+  .stage-trigger.coach-active {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(6, 78, 59, 0.45));
     border-color: #34d399;
-    color: #ffffff;
-    box-shadow: 0 0 14px rgba(52, 211, 153, 0.3);
+    box-shadow: 0 0 10px rgba(52, 211, 153, 0.22);
+  }
+
+  .stage-trigger-label {
+    line-height: 1;
+  }
+
+  /* MIDDLE WORKSPACE CONTROL SLOT */
+  .header-workspace-slot {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    overflow: visible;
+  }
+
+  .header-slot-sep {
+    width: 1px;
+    height: 20px;
+    background: #1a355d;
+    flex-shrink: 0;
+    margin-right: 2px;
   }
 
   /* RIGHT TOOLBAR GROUP */
@@ -1036,7 +1074,7 @@
   .header-badges {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-shrink: 0;
   }
 
@@ -1047,7 +1085,7 @@
     background: #09172c;
     color: #93c5fd;
     border: 1px solid #1a355d;
-    padding: 5px 10px;
+    padding: 4px 8px;
     border-radius: 6px;
     font-size: 11px;
     font-weight: 700;
@@ -1055,6 +1093,10 @@
     flex-shrink: 0;
     cursor: pointer;
     transition: all 0.15s ease;
+  }
+
+  .btn-theme-toggle {
+    padding: 5px 7px;
   }
 
   .btn-header-io:hover {
@@ -1093,8 +1135,27 @@
   }
 
   .pro-dropdown {
-    right: 168px;
+    right: 162px;
     width: 268px;
+  }
+
+  .stage-dropdown {
+    left: 46px;
+    right: auto;
+    width: 215px;
+    z-index: 330;
+  }
+
+  .stage-item.active {
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+  }
+
+  .pd-autosave-note {
+    font-size: 10px;
+    color: #64748b;
+    padding: 4px 9px 2px;
+    font-family: var(--ft-font-mono);
   }
 
   .pro-item-text {
@@ -1129,24 +1190,23 @@
   @media (max-width: 1024px) {
     .app-header {
       height: auto;
-      min-height: 50px;
+      min-height: 44px;
       flex-wrap: wrap;
       padding: 6px 10px;
       row-gap: 6px;
-      overflow: visible;
     }
 
-    .workflow-stepper {
-      max-width: 100%;
-      overflow-x: auto;
-      scrollbar-width: none;
+    .header-workspace-slot {
+      order: 3;
+      flex: 1 1 100%;
     }
 
-    .workflow-stepper::-webkit-scrollbar {
+    .header-slot-sep {
       display: none;
     }
 
     .header-right-group {
+      margin-left: auto;
       flex-wrap: wrap;
       gap: 6px;
     }
@@ -1165,7 +1225,7 @@
       overflow-x: hidden;
     }
 
-    .step-btn,
+    .stage-trigger,
     .btn-header-io {
       min-height: 36px;
     }
@@ -1176,34 +1236,7 @@
   }
 
   @media (max-width: 640px) {
-    .brand-title {
-      display: none;
-    }
-
     .btn-header-io span {
-      display: none;
-    }
-
-    .header-right-group {
-      width: 100%;
-      justify-content: space-between;
-    }
-  }
-
-  .autosave-pill {
-    font-family: var(--ft-font-mono);
-    font-size: 9.5px;
-    font-weight: 700;
-    color: #34d399;
-    background: rgba(16, 185, 129, 0.14);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    padding: 3px 7px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-
-  @media (max-width: 1280px) {
-    .autosave-pill {
       display: none;
     }
   }
@@ -1226,7 +1259,7 @@
 
   .project-dropdown {
     position: fixed;
-    top: 52px;
+    top: 46px;
     right: 12px;
     z-index: 320;
     width: 280px;

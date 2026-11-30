@@ -1,22 +1,80 @@
-/* FutsalTag Pro — UI/UX Pro Max Design System (OLED Dark Mode Broadcast) */
+/* FutsalTag Pro — Theme System (OLED Dark, Soft Dark / Abu Lembut, Light / Terang, & Biru Emas) */
 
 :root {
   --ft-bg-oled: #060b14;
   --ft-surface-1: #0b172a;
   --ft-surface-2: #0d1e38;
+  --ft-surface-3: #050a14;
+  --ft-surface-hover: #132a4f;
   --ft-border: #1a355d;
   --ft-primary: #38bdf8;
   --ft-secondary: #1e40af;
   --ft-cta: #f59e0b;
   --ft-emerald: #10b981;
   --ft-text: #f0f6fc;
+  --ft-text-sec: #cbd5e1;
   --ft-text-muted: #94a3b8;
+  --ft-accent-text: #38bdf8;
+  --ft-accent-soft: rgba(56, 189, 248, 0.14);
+  --ft-shadow: rgba(2, 6, 23, 0.72);
   --ft-font-sans: Inter, 'Fira Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --ft-font-mono: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
   --ft-radius-sm: 6px;
   --ft-radius-md: 10px;
   --ft-radius-lg: 14px;
   --ft-transition: 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  color-scheme: dark;
+}
+
+html[data-theme="soft"] {
+  --ft-bg-oled: #181c24;
+  --ft-surface-1: #202632;
+  --ft-surface-2: #272f3d;
+  --ft-surface-3: #141820;
+  --ft-surface-hover: #30394a;
+  --ft-border: #364154;
+  --ft-primary: #38bdf8;
+  --ft-text: #e6ebf2;
+  --ft-text-sec: #c3ccd9;
+  --ft-text-muted: #93a0b4;
+  --ft-accent-text: #7dd3fc;
+  --ft-accent-soft: rgba(56, 189, 248, 0.16);
+  --ft-shadow: rgba(10, 12, 18, 0.55);
+  color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  --ft-bg-oled: #e6ecf4;
+  --ft-surface-1: #f4f7fb;
+  --ft-surface-2: #ffffff;
+  --ft-surface-3: #e8eef6;
+  --ft-surface-hover: #dce5f1;
+  --ft-border: #c5d1e0;
+  --ft-primary: #0284c7;
+  --ft-text: #0f172a;
+  --ft-text-sec: #334155;
+  --ft-text-muted: #64748b;
+  --ft-accent-text: #0369a1;
+  --ft-accent-soft: rgba(2, 132, 199, 0.12);
+  --ft-shadow: rgba(15, 23, 42, 0.14);
+  color-scheme: light;
+}
+
+html[data-theme="royal"] {
+  --ft-bg-oled: #0a1736;
+  --ft-surface-1: #10234f;
+  --ft-surface-2: #17306b;
+  --ft-surface-3: #08122b;
+  --ft-surface-hover: #1f3e87;
+  --ft-border: rgba(206, 164, 104, 0.34);
+  --ft-primary: #cea468;
+  --ft-text: #f8f5ee;
+  --ft-text-sec: #e3dccd;
+  --ft-text-muted: #9eb3d6;
+  --ft-accent-text: #e4c187;
+  --ft-accent-soft: rgba(206, 164, 104, 0.18);
+  --ft-shadow: rgba(4, 10, 26, 0.68);
+  color-scheme: dark;
 }
 
 *,
@@ -63,10 +121,911 @@ textarea:focus-visible,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e3a5f;
+  background: var(--ft-border);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #2b548a;
+  background: var(--ft-text-muted);
+}
+
+/* =====================================================================
+   SHARED THEME OVERRIDES (SOFT DARK, LIGHT, & ROYAL BLUE-GOLD)
+   Single tokenized ruleset keeping video/canvas/pitch stages crisp & dark
+   ===================================================================== */
+
+html[data-theme="soft"] body,
+html[data-theme="light"] body,
+html[data-theme="royal"] body,
+html[data-theme="soft"] .app-container,
+html[data-theme="light"] .app-container,
+html[data-theme="royal"] .app-container,
+html[data-theme="soft"] .app-workspace,
+html[data-theme="light"] .app-workspace,
+html[data-theme="royal"] .app-workspace,
+html[data-theme="soft"] .project-hub-container,
+html[data-theme="light"] .project-hub-container,
+html[data-theme="royal"] .project-hub-container,
+html[data-theme="soft"] .tagging-workspace,
+html[data-theme="light"] .tagging-workspace,
+html[data-theme="royal"] .tagging-workspace,
+html[data-theme="soft"] .telestration-studio,
+html[data-theme="light"] .telestration-studio,
+html[data-theme="royal"] .telestration-studio,
+html[data-theme="soft"] .playlist-export-hub,
+html[data-theme="light"] .playlist-export-hub,
+html[data-theme="royal"] .playlist-export-hub,
+html[data-theme="soft"] .tactical-board-root,
+html[data-theme="light"] .tactical-board-root,
+html[data-theme="royal"] .tactical-board-root,
+html[data-theme="soft"] .vcb-shell,
+html[data-theme="light"] .vcb-shell,
+html[data-theme="royal"] .vcb-shell,
+html[data-theme="soft"] .minutes-shell,
+html[data-theme="light"] .minutes-shell,
+html[data-theme="royal"] .minutes-shell,
+html[data-theme="soft"] .live-capture-stage,
+html[data-theme="light"] .live-capture-stage,
+html[data-theme="royal"] .live-capture-stage {
+  background: var(--ft-bg-oled);
+  background-image: none;
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] .app-header,
+html[data-theme="light"] .app-header,
+html[data-theme="royal"] .app-header,
+html[data-theme="soft"] .vcb-toolbar,
+html[data-theme="light"] .vcb-toolbar,
+html[data-theme="royal"] .vcb-toolbar,
+html[data-theme="soft"] .board-toolbar,
+html[data-theme="light"] .board-toolbar,
+html[data-theme="royal"] .board-toolbar,
+html[data-theme="soft"] .linimasa-header,
+html[data-theme="light"] .linimasa-header,
+html[data-theme="royal"] .linimasa-header,
+html[data-theme="soft"] .lc-topbar,
+html[data-theme="light"] .lc-topbar,
+html[data-theme="royal"] .lc-topbar,
+html[data-theme="soft"] .lc-bottombar,
+html[data-theme="light"] .lc-bottombar,
+html[data-theme="royal"] .lc-bottombar {
+  background: var(--ft-surface-1);
+  border-color: var(--ft-border);
+  box-shadow: 0 2px 10px var(--ft-shadow);
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] .left-momen-sidebar,
+html[data-theme="light"] .left-momen-sidebar,
+html[data-theme="royal"] .left-momen-sidebar,
+html[data-theme="soft"] .right-clips-sidebar,
+html[data-theme="light"] .right-clips-sidebar,
+html[data-theme="royal"] .right-clips-sidebar,
+html[data-theme="soft"] .actions-list-panel,
+html[data-theme="light"] .actions-list-panel,
+html[data-theme="royal"] .actions-list-panel,
+html[data-theme="soft"] .playlist-quick-panel,
+html[data-theme="light"] .playlist-quick-panel,
+html[data-theme="royal"] .playlist-quick-panel,
+html[data-theme="soft"] .list-header,
+html[data-theme="light"] .list-header,
+html[data-theme="royal"] .list-header,
+html[data-theme="soft"] .right-tabs-bar,
+html[data-theme="light"] .right-tabs-bar,
+html[data-theme="royal"] .right-tabs-bar,
+html[data-theme="soft"] .momen-transport-bar,
+html[data-theme="light"] .momen-transport-bar,
+html[data-theme="royal"] .momen-transport-bar,
+html[data-theme="soft"] .pinned-players-bar,
+html[data-theme="light"] .pinned-players-bar,
+html[data-theme="royal"] .pinned-players-bar,
+html[data-theme="soft"] .multi-angle-bar,
+html[data-theme="light"] .multi-angle-bar,
+html[data-theme="royal"] .multi-angle-bar,
+html[data-theme="soft"] .tools-sidebar,
+html[data-theme="light"] .tools-sidebar,
+html[data-theme="royal"] .tools-sidebar,
+html[data-theme="soft"] .elements-sidebar,
+html[data-theme="light"] .elements-sidebar,
+html[data-theme="royal"] .elements-sidebar,
+html[data-theme="soft"] .inspector-panel,
+html[data-theme="light"] .inspector-panel,
+html[data-theme="royal"] .inspector-panel,
+html[data-theme="soft"] .transport-bar,
+html[data-theme="light"] .transport-bar,
+html[data-theme="royal"] .transport-bar,
+html[data-theme="soft"] .element-timeline-panel,
+html[data-theme="light"] .element-timeline-panel,
+html[data-theme="royal"] .element-timeline-panel,
+html[data-theme="soft"] .tl-header,
+html[data-theme="light"] .tl-header,
+html[data-theme="royal"] .tl-header,
+html[data-theme="soft"] .left-toolbar,
+html[data-theme="light"] .left-toolbar,
+html[data-theme="royal"] .left-toolbar,
+html[data-theme="soft"] .right-panel,
+html[data-theme="light"] .right-panel,
+html[data-theme="royal"] .right-panel,
+html[data-theme="soft"] .bottom-timeline,
+html[data-theme="light"] .bottom-timeline,
+html[data-theme="royal"] .bottom-timeline,
+html[data-theme="soft"] .vcb-inspector,
+html[data-theme="light"] .vcb-inspector,
+html[data-theme="royal"] .vcb-inspector,
+html[data-theme="soft"] .vcb-pool-bar,
+html[data-theme="light"] .vcb-pool-bar,
+html[data-theme="royal"] .vcb-pool-bar,
+html[data-theme="soft"] .linimasa-shell,
+html[data-theme="light"] .linimasa-shell,
+html[data-theme="royal"] .linimasa-shell,
+html[data-theme="soft"] .momen-board-shell,
+html[data-theme="light"] .momen-board-shell,
+html[data-theme="royal"] .momen-board-shell,
+html[data-theme="soft"] .player-column,
+html[data-theme="light"] .player-column,
+html[data-theme="royal"] .player-column,
+html[data-theme="soft"] .minutes-transport,
+html[data-theme="light"] .minutes-transport,
+html[data-theme="royal"] .minutes-transport {
+  background: var(--ft-surface-1);
+  border-color: var(--ft-border);
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] .workflow-card,
+html[data-theme="light"] .workflow-card,
+html[data-theme="royal"] .workflow-card,
+html[data-theme="soft"] .library-hub-panel,
+html[data-theme="light"] .library-hub-panel,
+html[data-theme="royal"] .library-hub-panel,
+html[data-theme="soft"] .lhp-card,
+html[data-theme="light"] .lhp-card,
+html[data-theme="royal"] .lhp-card,
+html[data-theme="soft"] .recent-projects-bar,
+html[data-theme="light"] .recent-projects-bar,
+html[data-theme="royal"] .recent-projects-bar,
+html[data-theme="soft"] .presentation-player-card,
+html[data-theme="light"] .presentation-player-card,
+html[data-theme="royal"] .presentation-player-card,
+html[data-theme="soft"] .playlist-items-card,
+html[data-theme="light"] .playlist-items-card,
+html[data-theme="royal"] .playlist-items-card,
+html[data-theme="soft"] .export-config-card,
+html[data-theme="light"] .export-config-card,
+html[data-theme="royal"] .export-config-card,
+html[data-theme="soft"] .card-panel,
+html[data-theme="light"] .card-panel,
+html[data-theme="royal"] .card-panel,
+html[data-theme="soft"] .modal-card,
+html[data-theme="light"] .modal-card,
+html[data-theme="royal"] .modal-card,
+html[data-theme="soft"] .once-panel,
+html[data-theme="light"] .once-panel,
+html[data-theme="royal"] .once-panel,
+html[data-theme="soft"] .col-card,
+html[data-theme="light"] .col-card,
+html[data-theme="royal"] .col-card,
+html[data-theme="soft"] .sc-modal,
+html[data-theme="light"] .sc-modal,
+html[data-theme="royal"] .sc-modal,
+html[data-theme="soft"] .mpm-card,
+html[data-theme="light"] .mpm-card,
+html[data-theme="royal"] .mpm-card,
+html[data-theme="soft"] .st-card,
+html[data-theme="light"] .st-card,
+html[data-theme="royal"] .st-card,
+html[data-theme="soft"] .cl-card,
+html[data-theme="light"] .cl-card,
+html[data-theme="royal"] .cl-card,
+html[data-theme="soft"] .pr-card,
+html[data-theme="light"] .pr-card,
+html[data-theme="royal"] .pr-card,
+html[data-theme="soft"] .tpm-card,
+html[data-theme="light"] .tpm-card,
+html[data-theme="royal"] .tpm-card,
+html[data-theme="soft"] .online-modal-card,
+html[data-theme="light"] .online-modal-card,
+html[data-theme="royal"] .online-modal-card,
+html[data-theme="soft"] .meta-modal-card,
+html[data-theme="light"] .meta-modal-card,
+html[data-theme="royal"] .meta-modal-card,
+html[data-theme="soft"] .update-toast,
+html[data-theme="light"] .update-toast,
+html[data-theme="royal"] .update-toast,
+html[data-theme="soft"] .btn-editor-card,
+html[data-theme="light"] .btn-editor-card,
+html[data-theme="royal"] .btn-editor-card,
+html[data-theme="soft"] .project-dropdown,
+html[data-theme="light"] .project-dropdown,
+html[data-theme="royal"] .project-dropdown,
+html[data-theme="soft"] .view-menu-popover,
+html[data-theme="light"] .view-menu-popover,
+html[data-theme="royal"] .view-menu-popover,
+html[data-theme="soft"] .tools-menu-popover,
+html[data-theme="light"] .tools-menu-popover,
+html[data-theme="royal"] .tools-menu-popover,
+html[data-theme="soft"] .hd-dropdown,
+html[data-theme="light"] .hd-dropdown,
+html[data-theme="royal"] .hd-dropdown,
+html[data-theme="soft"] .vcb-dropdown-menu,
+html[data-theme="light"] .vcb-dropdown-menu,
+html[data-theme="royal"] .vcb-dropdown-menu,
+html[data-theme="soft"] .tb-export-dropdown,
+html[data-theme="light"] .tb-export-dropdown,
+html[data-theme="royal"] .tb-export-dropdown,
+html[data-theme="soft"] .batch-popover,
+html[data-theme="light"] .batch-popover,
+html[data-theme="royal"] .batch-popover,
+html[data-theme="soft"] .ctx-menu,
+html[data-theme="light"] .ctx-menu,
+html[data-theme="royal"] .ctx-menu,
+html[data-theme="soft"] .quick-search-dropdown,
+html[data-theme="light"] .quick-search-dropdown,
+html[data-theme="royal"] .quick-search-dropdown {
+  background: var(--ft-surface-2);
+  border-color: var(--ft-border);
+  color: var(--ft-text);
+  box-shadow: 0 12px 32px var(--ft-shadow);
+}
+
+html[data-theme="soft"] .modal-header,
+html[data-theme="light"] .modal-header,
+html[data-theme="royal"] .modal-header,
+html[data-theme="soft"] .once-header,
+html[data-theme="light"] .once-header,
+html[data-theme="royal"] .once-header,
+html[data-theme="soft"] .sc-header,
+html[data-theme="light"] .sc-header,
+html[data-theme="royal"] .sc-header,
+html[data-theme="soft"] .mpm-header,
+html[data-theme="light"] .mpm-header,
+html[data-theme="royal"] .mpm-header,
+html[data-theme="soft"] .tpm-header,
+html[data-theme="light"] .tpm-header,
+html[data-theme="royal"] .tpm-header,
+html[data-theme="soft"] .card-bar,
+html[data-theme="light"] .card-bar,
+html[data-theme="royal"] .card-bar,
+html[data-theme="soft"] .pres-controls,
+html[data-theme="light"] .pres-controls,
+html[data-theme="royal"] .pres-controls,
+html[data-theme="soft"] .config-header,
+html[data-theme="light"] .config-header,
+html[data-theme="royal"] .config-header,
+html[data-theme="soft"] .col-hdr,
+html[data-theme="light"] .col-hdr,
+html[data-theme="royal"] .col-hdr,
+html[data-theme="soft"] .ruler-row,
+html[data-theme="light"] .ruler-row,
+html[data-theme="royal"] .ruler-row,
+html[data-theme="soft"] .ruler-corner,
+html[data-theme="light"] .ruler-corner,
+html[data-theme="royal"] .ruler-corner,
+html[data-theme="soft"] .overview-bar,
+html[data-theme="light"] .overview-bar,
+html[data-theme="royal"] .overview-bar {
+  background: var(--ft-surface-1);
+  border-color: var(--ft-border);
+  color: var(--ft-text);
+}
+
+/* Interactive surfaces, cards, pills, and controls */
+html[data-theme="soft"] .btn-header-io,
+html[data-theme="light"] .btn-header-io,
+html[data-theme="royal"] .btn-header-io,
+html[data-theme="soft"] .hdr-tool-btn,
+html[data-theme="light"] .hdr-tool-btn,
+html[data-theme="royal"] .hdr-tool-btn,
+html[data-theme="soft"] .btn-view-menu,
+html[data-theme="light"] .btn-view-menu,
+html[data-theme="royal"] .btn-view-menu,
+html[data-theme="soft"] .btn-stats-blue,
+html[data-theme="light"] .btn-stats-blue,
+html[data-theme="royal"] .btn-stats-blue,
+html[data-theme="soft"] .btn-load-project,
+html[data-theme="light"] .btn-load-project,
+html[data-theme="royal"] .btn-load-project,
+html[data-theme="soft"] .qrs-pill,
+html[data-theme="light"] .qrs-pill,
+html[data-theme="royal"] .qrs-pill,
+html[data-theme="soft"] .recent-chip,
+html[data-theme="light"] .recent-chip,
+html[data-theme="royal"] .recent-chip,
+html[data-theme="soft"] .lhp-btn,
+html[data-theme="light"] .lhp-btn,
+html[data-theme="royal"] .lhp-btn,
+html[data-theme="soft"] .left-tag-row-wrap,
+html[data-theme="light"] .left-tag-row-wrap,
+html[data-theme="royal"] .left-tag-row-wrap,
+html[data-theme="soft"] .left-desc-chip,
+html[data-theme="light"] .left-desc-chip,
+html[data-theme="royal"] .left-desc-chip,
+html[data-theme="soft"] .pinned-player-pill,
+html[data-theme="light"] .pinned-player-pill,
+html[data-theme="royal"] .pinned-player-pill,
+html[data-theme="soft"] .btn-ctrl-sm,
+html[data-theme="light"] .btn-ctrl-sm,
+html[data-theme="royal"] .btn-ctrl-sm,
+html[data-theme="soft"] .btn-inout,
+html[data-theme="light"] .btn-inout,
+html[data-theme="royal"] .btn-inout,
+html[data-theme="soft"] .btn-canvas-toggle,
+html[data-theme="light"] .btn-canvas-toggle,
+html[data-theme="royal"] .btn-canvas-toggle,
+html[data-theme="soft"] .clip-item-row,
+html[data-theme="light"] .clip-item-row,
+html[data-theme="royal"] .clip-item-row,
+html[data-theme="soft"] .playlist-item-row,
+html[data-theme="light"] .playlist-item-row,
+html[data-theme="royal"] .playlist-item-row,
+html[data-theme="soft"] .deck-slide-row,
+html[data-theme="light"] .deck-slide-row,
+html[data-theme="royal"] .deck-slide-row,
+html[data-theme="soft"] .pool-chip,
+html[data-theme="light"] .pool-chip,
+html[data-theme="royal"] .pool-chip,
+html[data-theme="soft"] .grid-desc-pill,
+html[data-theme="light"] .grid-desc-pill,
+html[data-theme="royal"] .grid-desc-pill,
+html[data-theme="soft"] .list-tag-row,
+html[data-theme="light"] .list-tag-row,
+html[data-theme="royal"] .list-tag-row,
+html[data-theme="soft"] .tl-micro-btn,
+html[data-theme="light"] .tl-micro-btn,
+html[data-theme="royal"] .tl-micro-btn,
+html[data-theme="soft"] .batch-btn,
+html[data-theme="light"] .batch-btn,
+html[data-theme="royal"] .batch-btn,
+html[data-theme="soft"] .roll-btn,
+html[data-theme="light"] .roll-btn,
+html[data-theme="royal"] .roll-btn,
+html[data-theme="soft"] .zoom-btn,
+html[data-theme="light"] .zoom-btn,
+html[data-theme="royal"] .zoom-btn,
+html[data-theme="soft"] .zoom-val-btn,
+html[data-theme="light"] .zoom-val-btn,
+html[data-theme="royal"] .zoom-val-btn,
+html[data-theme="soft"] .bp-chip,
+html[data-theme="light"] .bp-chip,
+html[data-theme="royal"] .bp-chip,
+html[data-theme="soft"] .tool-btn,
+html[data-theme="light"] .tool-btn,
+html[data-theme="royal"] .tool-btn,
+html[data-theme="soft"] .toggle-control-item,
+html[data-theme="light"] .toggle-control-item,
+html[data-theme="royal"] .toggle-control-item,
+html[data-theme="soft"] .tag-clip-card,
+html[data-theme="light"] .tag-clip-card,
+html[data-theme="royal"] .tag-clip-card,
+html[data-theme="soft"] .el-card-item,
+html[data-theme="light"] .el-card-item,
+html[data-theme="royal"] .el-card-item,
+html[data-theme="soft"] .btn-undo,
+html[data-theme="light"] .btn-undo,
+html[data-theme="royal"] .btn-undo,
+html[data-theme="soft"] .btn-save,
+html[data-theme="light"] .btn-save,
+html[data-theme="royal"] .btn-save,
+html[data-theme="soft"] .btn-csv,
+html[data-theme="light"] .btn-csv,
+html[data-theme="royal"] .btn-csv,
+html[data-theme="soft"] .mode-option,
+html[data-theme="light"] .mode-option,
+html[data-theme="royal"] .mode-option,
+html[data-theme="soft"] .btn-res,
+html[data-theme="light"] .btn-res,
+html[data-theme="royal"] .btn-res,
+html[data-theme="soft"] .cfb-btn,
+html[data-theme="light"] .cfb-btn,
+html[data-theme="royal"] .cfb-btn,
+html[data-theme="soft"] .cfb-chip,
+html[data-theme="light"] .cfb-chip,
+html[data-theme="royal"] .cfb-chip,
+html[data-theme="soft"] .vm-toggle-row,
+html[data-theme="light"] .vm-toggle-row,
+html[data-theme="royal"] .vm-toggle-row,
+html[data-theme="soft"] .player-sub-card,
+html[data-theme="light"] .player-sub-card,
+html[data-theme="royal"] .player-sub-card,
+html[data-theme="soft"] .vcb-btn,
+html[data-theme="light"] .vcb-btn,
+html[data-theme="royal"] .vcb-btn,
+html[data-theme="soft"] .btn-action,
+html[data-theme="light"] .btn-action,
+html[data-theme="royal"] .btn-action,
+html[data-theme="soft"] .btn-formation,
+html[data-theme="light"] .btn-formation,
+html[data-theme="royal"] .btn-formation,
+html[data-theme="soft"] .mab-pill,
+html[data-theme="light"] .mab-pill,
+html[data-theme="royal"] .mab-pill,
+html[data-theme="soft"] .mab-step,
+html[data-theme="light"] .mab-step,
+html[data-theme="royal"] .mab-step,
+html[data-theme="soft"] .lc-btn,
+html[data-theme="light"] .lc-btn,
+html[data-theme="royal"] .lc-btn,
+html[data-theme="soft"] .mm-btn,
+html[data-theme="light"] .mm-btn,
+html[data-theme="royal"] .mm-btn,
+html[data-theme="soft"] .st-btn,
+html[data-theme="light"] .st-btn,
+html[data-theme="royal"] .st-btn,
+html[data-theme="soft"] .cl-btn-sec,
+html[data-theme="light"] .cl-btn-sec,
+html[data-theme="royal"] .cl-btn-sec,
+html[data-theme="soft"] .mpm-btn,
+html[data-theme="light"] .mpm-btn,
+html[data-theme="royal"] .mpm-btn {
+  background: var(--ft-surface-2);
+  border-color: var(--ft-border);
+  color: var(--ft-text-sec);
+}
+
+html[data-theme="soft"] .btn-header-io:hover,
+html[data-theme="light"] .btn-header-io:hover,
+html[data-theme="royal"] .btn-header-io:hover,
+html[data-theme="soft"] .hdr-tool-btn:hover:not(:disabled),
+html[data-theme="light"] .hdr-tool-btn:hover:not(:disabled),
+html[data-theme="royal"] .hdr-tool-btn:hover:not(:disabled),
+html[data-theme="soft"] .btn-view-menu:hover,
+html[data-theme="light"] .btn-view-menu:hover,
+html[data-theme="royal"] .btn-view-menu:hover,
+html[data-theme="soft"] .left-tag-row-wrap:hover,
+html[data-theme="light"] .left-tag-row-wrap:hover,
+html[data-theme="royal"] .left-tag-row-wrap:hover,
+html[data-theme="soft"] .clip-item-row:hover,
+html[data-theme="light"] .clip-item-row:hover,
+html[data-theme="royal"] .clip-item-row:hover,
+html[data-theme="soft"] .playlist-item-row:hover,
+html[data-theme="light"] .playlist-item-row:hover,
+html[data-theme="royal"] .playlist-item-row:hover,
+html[data-theme="soft"] .pd-item:hover,
+html[data-theme="light"] .pd-item:hover,
+html[data-theme="royal"] .pd-item:hover,
+html[data-theme="soft"] .pd-recent-item:hover,
+html[data-theme="light"] .pd-recent-item:hover,
+html[data-theme="royal"] .pd-recent-item:hover,
+html[data-theme="soft"] .ctx-item:hover:not(:disabled),
+html[data-theme="light"] .ctx-item:hover:not(:disabled),
+html[data-theme="royal"] .ctx-item:hover:not(:disabled),
+html[data-theme="soft"] .hd-dd-item:hover,
+html[data-theme="light"] .hd-dd-item:hover,
+html[data-theme="royal"] .hd-dd-item:hover,
+html[data-theme="soft"] .tm-item:hover:not(:disabled),
+html[data-theme="light"] .tm-item:hover:not(:disabled),
+html[data-theme="royal"] .tm-item:hover:not(:disabled),
+html[data-theme="soft"] .vcb-dd-item:hover:not(:disabled),
+html[data-theme="light"] .vcb-dd-item:hover:not(:disabled),
+html[data-theme="royal"] .vcb-dd-item:hover:not(:disabled),
+html[data-theme="soft"] .tool-btn:hover,
+html[data-theme="light"] .tool-btn:hover,
+html[data-theme="royal"] .tool-btn:hover {
+  background: var(--ft-surface-hover);
+  color: var(--ft-text);
+}
+
+/* Recessed strips, segmented wrappers, inputs & selects */
+html[data-theme="soft"] .subnav-segmented,
+html[data-theme="light"] .subnav-segmented,
+html[data-theme="royal"] .subnav-segmented,
+html[data-theme="soft"] .speed-selector-group,
+html[data-theme="light"] .speed-selector-group,
+html[data-theme="royal"] .speed-selector-group,
+html[data-theme="soft"] .vol-ctrl-box,
+html[data-theme="light"] .vol-ctrl-box,
+html[data-theme="royal"] .vol-ctrl-box,
+html[data-theme="soft"] .vm-seg-group,
+html[data-theme="light"] .vm-seg-group,
+html[data-theme="royal"] .vm-seg-group,
+html[data-theme="soft"] .view-toggle-group,
+html[data-theme="light"] .view-toggle-group,
+html[data-theme="royal"] .view-toggle-group,
+html[data-theme="soft"] .export-tab-switch,
+html[data-theme="light"] .export-tab-switch,
+html[data-theme="royal"] .export-tab-switch,
+html[data-theme="soft"] .lhp-seg,
+html[data-theme="light"] .lhp-seg,
+html[data-theme="royal"] .lhp-seg,
+html[data-theme="soft"] .cfb-seg,
+html[data-theme="light"] .cfb-seg,
+html[data-theme="royal"] .cfb-seg,
+html[data-theme="soft"] .oh-seg,
+html[data-theme="light"] .oh-seg,
+html[data-theme="royal"] .oh-seg,
+html[data-theme="soft"] .left-search-box,
+html[data-theme="light"] .left-search-box,
+html[data-theme="royal"] .left-search-box,
+html[data-theme="soft"] .search-wrap-blue,
+html[data-theme="light"] .search-wrap-blue,
+html[data-theme="royal"] .search-wrap-blue,
+html[data-theme="soft"] .pinned-add-player,
+html[data-theme="light"] .pinned-add-player,
+html[data-theme="royal"] .pinned-add-player,
+html[data-theme="soft"] .quick-search-wrap,
+html[data-theme="light"] .quick-search-wrap,
+html[data-theme="royal"] .quick-search-wrap,
+html[data-theme="soft"] .pool-descriptors-strip,
+html[data-theme="light"] .pool-descriptors-strip,
+html[data-theme="royal"] .pool-descriptors-strip,
+html[data-theme="soft"] .match-meta-form,
+html[data-theme="light"] .match-meta-form,
+html[data-theme="royal"] .match-meta-form,
+html[data-theme="soft"] .om-tools-box,
+html[data-theme="light"] .om-tools-box,
+html[data-theme="royal"] .om-tools-box,
+html[data-theme="soft"] .element-property-panel,
+html[data-theme="light"] .element-property-panel,
+html[data-theme="royal"] .element-property-panel,
+html[data-theme="soft"] .homography-preset-box,
+html[data-theme="light"] .homography-preset-box,
+html[data-theme="royal"] .homography-preset-box,
+html[data-theme="soft"] .player-picker-bar,
+html[data-theme="light"] .player-picker-bar,
+html[data-theme="royal"] .player-picker-bar,
+html[data-theme="soft"] .chroma-controls-box,
+html[data-theme="light"] .chroma-controls-box,
+html[data-theme="royal"] .chroma-controls-box,
+html[data-theme="soft"] .voiceover-recorder-box,
+html[data-theme="light"] .voiceover-recorder-box,
+html[data-theme="royal"] .voiceover-recorder-box,
+html[data-theme="soft"] .clip-filter-bar,
+html[data-theme="light"] .clip-filter-bar,
+html[data-theme="royal"] .clip-filter-bar,
+html[data-theme="soft"] .canvas-resize-handle,
+html[data-theme="light"] .canvas-resize-handle,
+html[data-theme="royal"] .canvas-resize-handle,
+html[data-theme="soft"] .linimasa-resize-handle,
+html[data-theme="light"] .linimasa-resize-handle,
+html[data-theme="royal"] .linimasa-resize-handle,
+html[data-theme="soft"] .overview-track,
+html[data-theme="light"] .overview-track,
+html[data-theme="royal"] .overview-track,
+html[data-theme="soft"] .el-track-lane,
+html[data-theme="light"] .el-track-lane,
+html[data-theme="royal"] .el-track-lane,
+html[data-theme="soft"] .lane-header,
+html[data-theme="light"] .lane-header,
+html[data-theme="royal"] .lane-header {
+  background: var(--ft-surface-3);
+  border-color: var(--ft-border);
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] input:not([type="range"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]),
+html[data-theme="light"] input:not([type="range"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]),
+html[data-theme="royal"] input:not([type="range"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]),
+html[data-theme="soft"] select,
+html[data-theme="light"] select,
+html[data-theme="royal"] select,
+html[data-theme="soft"] textarea,
+html[data-theme="light"] textarea,
+html[data-theme="royal"] textarea {
+  background: var(--ft-surface-3);
+  border-color: var(--ft-border);
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] .left-search-input,
+html[data-theme="light"] .left-search-input,
+html[data-theme="royal"] .left-search-input,
+html[data-theme="soft"] .search-input-blue,
+html[data-theme="light"] .search-input-blue,
+html[data-theme="royal"] .search-input-blue,
+html[data-theme="soft"] .pinned-add-input,
+html[data-theme="light"] .pinned-add-input,
+html[data-theme="royal"] .pinned-add-input,
+html[data-theme="soft"] .quick-search-input,
+html[data-theme="light"] .quick-search-input,
+html[data-theme="royal"] .quick-search-input {
+  background: transparent;
+  color: var(--ft-text);
+}
+
+/* Text hierarchy overrides */
+html[data-theme="soft"] .hero-title,
+html[data-theme="light"] .hero-title,
+html[data-theme="royal"] .hero-title,
+html[data-theme="soft"] .card-title,
+html[data-theme="light"] .card-title,
+html[data-theme="royal"] .card-title,
+html[data-theme="soft"] .hub-main-title,
+html[data-theme="light"] .hub-main-title,
+html[data-theme="royal"] .hub-main-title,
+html[data-theme="soft"] .clip-name-text,
+html[data-theme="light"] .clip-name-text,
+html[data-theme="royal"] .clip-name-text,
+html[data-theme="soft"] .pro-item-title,
+html[data-theme="light"] .pro-item-title,
+html[data-theme="royal"] .pro-item-title,
+html[data-theme="soft"] .pd-item,
+html[data-theme="light"] .pd-item,
+html[data-theme="royal"] .pd-item,
+html[data-theme="soft"] .pd-recent-title,
+html[data-theme="light"] .pd-recent-title,
+html[data-theme="royal"] .pd-recent-title,
+html[data-theme="soft"] .ltr-name,
+html[data-theme="light"] .ltr-name,
+html[data-theme="royal"] .ltr-name,
+html[data-theme="soft"] .lane-cat-name,
+html[data-theme="light"] .lane-cat-name,
+html[data-theme="royal"] .lane-cat-name,
+html[data-theme="soft"] .item-title,
+html[data-theme="light"] .item-title,
+html[data-theme="royal"] .item-title,
+html[data-theme="soft"] .mode-title,
+html[data-theme="light"] .mode-title,
+html[data-theme="royal"] .mode-title,
+html[data-theme="soft"] .tag-clip-title,
+html[data-theme="light"] .tag-clip-title,
+html[data-theme="royal"] .tag-clip-title,
+html[data-theme="soft"] .om-title-wrap h3,
+html[data-theme="light"] .om-title-wrap h3,
+html[data-theme="royal"] .om-title-wrap h3,
+html[data-theme="soft"] .ctx-item,
+html[data-theme="light"] .ctx-item,
+html[data-theme="royal"] .ctx-item,
+html[data-theme="soft"] .hd-dd-item,
+html[data-theme="light"] .hd-dd-item,
+html[data-theme="royal"] .hd-dd-item,
+html[data-theme="soft"] .tm-item,
+html[data-theme="light"] .tm-item,
+html[data-theme="royal"] .tm-item,
+html[data-theme="soft"] .quick-match-row,
+html[data-theme="light"] .quick-match-row,
+html[data-theme="royal"] .quick-match-row {
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] .hero-desc,
+html[data-theme="light"] .hero-desc,
+html[data-theme="royal"] .hero-desc,
+html[data-theme="soft"] .card-desc,
+html[data-theme="light"] .card-desc,
+html[data-theme="royal"] .card-desc,
+html[data-theme="soft"] .pro-item-sub,
+html[data-theme="light"] .pro-item-sub,
+html[data-theme="royal"] .pro-item-sub,
+html[data-theme="soft"] .subnav-btn,
+html[data-theme="light"] .subnav-btn,
+html[data-theme="royal"] .subnav-btn,
+html[data-theme="soft"] .speed-pill,
+html[data-theme="light"] .speed-pill,
+html[data-theme="royal"] .speed-pill,
+html[data-theme="soft"] .tab-pill,
+html[data-theme="light"] .tab-pill,
+html[data-theme="royal"] .tab-pill,
+html[data-theme="soft"] .ets-btn,
+html[data-theme="light"] .ets-btn,
+html[data-theme="royal"] .ets-btn,
+html[data-theme="soft"] .vm-seg-btn,
+html[data-theme="light"] .vm-seg-btn,
+html[data-theme="royal"] .vm-seg-btn,
+html[data-theme="soft"] .vm-hint,
+html[data-theme="light"] .vm-hint,
+html[data-theme="royal"] .vm-hint,
+html[data-theme="soft"] .mode-desc,
+html[data-theme="light"] .mode-desc,
+html[data-theme="royal"] .mode-desc,
+html[data-theme="soft"] .om-desc,
+html[data-theme="light"] .om-desc,
+html[data-theme="royal"] .om-desc,
+html[data-theme="soft"] .tag-clip-time,
+html[data-theme="light"] .tag-clip-time,
+html[data-theme="royal"] .tag-clip-time {
+  color: var(--ft-text-muted);
+}
+
+html[data-theme="soft"] .vm-label,
+html[data-theme="light"] .vm-label,
+html[data-theme="royal"] .vm-label,
+html[data-theme="soft"] .time-display,
+html[data-theme="light"] .time-display,
+html[data-theme="royal"] .time-display,
+html[data-theme="soft"] .curr-time-hero-btn,
+html[data-theme="light"] .curr-time-hero-btn,
+html[data-theme="royal"] .curr-time-hero-btn,
+html[data-theme="soft"] .left-sec-cnt,
+html[data-theme="light"] .left-sec-cnt,
+html[data-theme="royal"] .left-sec-cnt,
+html[data-theme="soft"] .btn-io-save,
+html[data-theme="light"] .btn-io-save,
+html[data-theme="royal"] .btn-io-save,
+html[data-theme="soft"] .hero-badge,
+html[data-theme="light"] .hero-badge,
+html[data-theme="royal"] .hero-badge {
+  color: var(--ft-accent-text);
+}
+
+/* Light-mode accents & safety */
+html[data-theme="light"] .time-display,
+html[data-theme="light"] .curr-time-hero-btn {
+  background: var(--ft-surface-2);
+  border-color: var(--ft-border);
+}
+
+html[data-theme="soft"] .header-slot-sep,
+html[data-theme="light"] .header-slot-sep,
+html[data-theme="royal"] .header-slot-sep {
+  background: var(--ft-border);
+}
+
+html[data-theme="soft"] .stage-item.active,
+html[data-theme="light"] .stage-item.active {
+  background: var(--ft-accent-soft);
+  color: var(--ft-accent-text);
+}
+
+html[data-theme="light"] .stage-trigger,
+html[data-theme="light"] .subnav-btn.active {
+  background: var(--ft-primary);
+  border-color: var(--ft-primary);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.28);
+}
+
+html[data-theme="light"] .stage-trigger.coach-active {
+  background: #059669;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+html[data-theme="light"] .vm-seg-btn.active,
+html[data-theme="light"] .speed-pill.active,
+html[data-theme="light"] .tab-pill.active,
+html[data-theme="light"] .ets-btn.active,
+html[data-theme="light"] .tool-btn.active,
+html[data-theme="light"] .tool-pill.active,
+html[data-theme="light"] .btn-res.active,
+html[data-theme="light"] .vm-toggle-row.on .vm-check {
+  background: var(--ft-primary);
+  border-color: var(--ft-primary);
+  color: #ffffff;
+}
+
+html[data-theme="light"] .vm-toggle-row.on {
+  background: var(--ft-accent-soft);
+  border-color: var(--ft-primary);
+  color: var(--ft-text);
+}
+
+html[data-theme="light"] .btn-view-menu.active,
+html[data-theme="light"] .btn-canvas-toggle.open {
+  background: var(--ft-accent-soft);
+  border-color: var(--ft-primary);
+  color: var(--ft-accent-text);
+}
+
+html[data-theme="light"] .td-player,
+html[data-theme="light"] .td-cell,
+html[data-theme="light"] .th-action,
+html[data-theme="light"] .th-total,
+html[data-theme="light"] .td-total,
+html[data-theme="light"] .table-wrapper,
+html[data-theme="light"] .table-wrapper thead th,
+html[data-theme="light"] .roster-edit-table th,
+html[data-theme="light"] .roster-edit-table td {
+  background: var(--ft-surface-2);
+  color: var(--ft-text);
+  border-color: var(--ft-border);
+}
+
+html[data-theme="light"] .highlight {
+  background: linear-gradient(135deg, #0369a1 0%, #0284c7 60%, #2563eb 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: none;
+}
+
+/* =====================================================================
+   ROYAL BLUE & GOLD THEME ACCENTS (FROM ARF LOGO: #1448ad + #cea468)
+   ===================================================================== */
+
+html[data-theme="royal"] .project-hub-container {
+  background: radial-gradient(ellipse at 50% 10%, #1644a3 0%, #0a1736 78%);
+}
+
+html[data-theme="royal"] .app-header {
+  background: linear-gradient(180deg, #132d69 0%, #0b1b42 100%);
+  border-bottom: 1px solid rgba(206, 164, 104, 0.45);
+}
+
+html[data-theme="royal"] .stage-trigger,
+html[data-theme="royal"] .stage-trigger.coach-active,
+html[data-theme="royal"] .subnav-btn.active,
+html[data-theme="royal"] .vm-seg-btn.active,
+html[data-theme="royal"] .speed-pill.active,
+html[data-theme="royal"] .tab-pill.active,
+html[data-theme="royal"] .ets-btn.active,
+html[data-theme="royal"] .tool-btn.active,
+html[data-theme="royal"] .tool-pill.active,
+html[data-theme="royal"] .btn-res.active,
+html[data-theme="royal"] .vm-toggle-row.on .vm-check {
+  background: linear-gradient(135deg, #c69958, #e0bd82);
+  border-color: #e4c187;
+  color: #091530;
+  box-shadow: 0 2px 10px rgba(206, 164, 104, 0.28);
+}
+
+html[data-theme="royal"] .stage-item.active {
+  background: rgba(206, 164, 104, 0.18);
+  color: #f3d9a4;
+}
+
+html[data-theme="royal"] .tab-counter-badge {
+  background: linear-gradient(135deg, #cea468, #e6c68f);
+  color: #091530;
+}
+
+html[data-theme="royal"] .highlight {
+  background: linear-gradient(135deg, #f3d9a4 0%, #cea468 55%, #b58643 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: none;
+}
+
+html[data-theme="royal"] .hero-badge {
+  background: rgba(206, 164, 104, 0.16);
+  border-color: rgba(206, 164, 104, 0.52);
+  color: #f3d9a4;
+}
+
+html[data-theme="royal"] .vm-toggle-row.on,
+html[data-theme="royal"] .btn-view-menu.active,
+html[data-theme="royal"] .btn-canvas-toggle.open,
+html[data-theme="royal"] .btn-theme-toggle {
+  background: var(--ft-accent-soft);
+  border-color: #cea468;
+  color: #f3d9a4;
+}
+
+html[data-theme="royal"] .btn-io-save {
+  background: rgba(20, 72, 173, 0.45);
+  border-color: #cea468;
+  color: #f3d9a4;
+}
+
+html[data-theme="royal"] .btn-primary-action,
+html[data-theme="royal"] .btn-primary-export,
+html[data-theme="royal"] .btn-render-action,
+html[data-theme="royal"] .btn-save-next,
+html[data-theme="royal"] .btn-pres-play,
+html[data-theme="royal"] .om-btn.primary,
+html[data-theme="royal"] .mm-btn.primary,
+html[data-theme="royal"] .btn-rec-restore {
+  background: linear-gradient(135deg, #1448ad, #1b5cd4);
+  border-color: #cea468;
+  color: #ffffff;
+}
+
+/* Keep video viewports, fullscreen theater presenters, and court/tactical stages dark */
+html[data-theme="soft"] .video-container,
+html[data-theme="light"] .video-container,
+html[data-theme="royal"] .video-container,
+html[data-theme="soft"] .canvas-viewer-container,
+html[data-theme="light"] .canvas-viewer-container,
+html[data-theme="royal"] .canvas-viewer-container,
+html[data-theme="soft"] .video-frame,
+html[data-theme="light"] .video-frame,
+html[data-theme="royal"] .video-frame,
+html[data-theme="light"] .presenter-overlay,
+html[data-theme="royal"] .presenter-overlay,
+html[data-theme="light"] .chalkboard-overlay,
+html[data-theme="royal"] .chalkboard-overlay,
+html[data-theme="light"] .lc-viewport,
+html[data-theme="royal"] .lc-viewport {
+  background: #060b14;
+}
+
+/* Keep action CTA buttons and status badges high-contrast in light mode */
+html[data-theme="light"] .btn-primary-action,
+html[data-theme="light"] .btn-primary-export,
+html[data-theme="light"] .btn-render-action,
+html[data-theme="light"] .btn-save-next,
+html[data-theme="light"] .btn-pres-play,
+html[data-theme="light"] .om-btn.primary,
+html[data-theme="light"] .mm-btn.primary,
+html[data-theme="light"] .btn-rec-restore {
+  color: #ffffff;
 }

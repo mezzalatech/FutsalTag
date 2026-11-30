@@ -5,6 +5,14 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <script>
+      try {
+        var t = localStorage.getItem("futsaltag_theme_v1");
+        if (t === "light" || t === "soft" || t === "royal") {
+          document.documentElement.dataset.theme = t;
+        }
+      } catch (_e) {}
+    </script>
     <title>ARF FutsalTag - Futsal Video Analyser & Tactical Board</title>
     <!-- Google Fonts: Inter & Fira Code (Broadcast Sports Standard) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />

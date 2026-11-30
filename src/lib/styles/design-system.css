@@ -362,7 +362,10 @@ html[data-theme="light"] .ctx-menu,
 html[data-theme="royal"] .ctx-menu,
 html[data-theme="soft"] .quick-search-dropdown,
 html[data-theme="light"] .quick-search-dropdown,
-html[data-theme="royal"] .quick-search-dropdown {
+html[data-theme="royal"] .quick-search-dropdown,
+html[data-theme="soft"] .cfb-popover,
+html[data-theme="light"] .cfb-popover,
+html[data-theme="royal"] .cfb-popover {
   background: var(--ft-surface-2);
   border-color: var(--ft-border);
   color: var(--ft-text);
@@ -519,9 +522,12 @@ html[data-theme="royal"] .btn-res,
 html[data-theme="soft"] .cfb-btn,
 html[data-theme="light"] .cfb-btn,
 html[data-theme="royal"] .cfb-btn,
-html[data-theme="soft"] .cfb-chip,
-html[data-theme="light"] .cfb-chip,
-html[data-theme="royal"] .cfb-chip,
+html[data-theme="soft"] .cfb-trigger,
+html[data-theme="light"] .cfb-trigger,
+html[data-theme="royal"] .cfb-trigger,
+html[data-theme="soft"] .dif-btn:not(.primary):not(.danger),
+html[data-theme="light"] .dif-btn:not(.primary):not(.danger),
+html[data-theme="royal"] .dif-btn:not(.primary):not(.danger),
 html[data-theme="soft"] .vm-toggle-row,
 html[data-theme="light"] .vm-toggle-row,
 html[data-theme="royal"] .vm-toggle-row,
@@ -628,9 +634,15 @@ html[data-theme="royal"] .export-tab-switch,
 html[data-theme="soft"] .lhp-seg,
 html[data-theme="light"] .lhp-seg,
 html[data-theme="royal"] .lhp-seg,
-html[data-theme="soft"] .cfb-seg,
-html[data-theme="light"] .cfb-seg,
-html[data-theme="royal"] .cfb-seg,
+html[data-theme="soft"] .cfb-search,
+html[data-theme="light"] .cfb-search,
+html[data-theme="royal"] .cfb-search,
+html[data-theme="soft"] .cfb-pop-search,
+html[data-theme="light"] .cfb-pop-search,
+html[data-theme="royal"] .cfb-pop-search,
+html[data-theme="soft"] .deck-inline-form,
+html[data-theme="light"] .deck-inline-form,
+html[data-theme="royal"] .deck-inline-form,
 html[data-theme="soft"] .oh-seg,
 html[data-theme="light"] .oh-seg,
 html[data-theme="royal"] .oh-seg,
@@ -774,7 +786,53 @@ html[data-theme="light"] .tm-item,
 html[data-theme="royal"] .tm-item,
 html[data-theme="soft"] .quick-match-row,
 html[data-theme="light"] .quick-match-row,
-html[data-theme="royal"] .quick-match-row {
+html[data-theme="royal"] .quick-match-row,
+html[data-theme="soft"] .cfb-pop-item,
+html[data-theme="light"] .cfb-pop-item,
+html[data-theme="royal"] .cfb-pop-item {
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] .cfb-search input,
+html[data-theme="light"] .cfb-search input,
+html[data-theme="royal"] .cfb-search input,
+html[data-theme="soft"] .cfb-pop-search input,
+html[data-theme="light"] .cfb-pop-search input,
+html[data-theme="royal"] .cfb-pop-search input {
+  background: transparent;
+  color: var(--ft-text);
+}
+
+html[data-theme="soft"] .cfb-active-chip,
+html[data-theme="light"] .cfb-active-chip {
+  background: var(--ft-accent-soft);
+  border-color: var(--ft-primary);
+  color: var(--ft-accent-text);
+}
+
+html[data-theme="soft"] .cfb-trigger.active,
+html[data-theme="light"] .cfb-trigger.active {
+  background: var(--ft-accent-soft);
+  border-color: var(--ft-primary);
+  color: var(--ft-accent-text);
+}
+
+html[data-theme="royal"] .cfb-trigger.active,
+html[data-theme="royal"] .cfb-active-chip {
+  background: rgba(206, 164, 104, 0.2);
+  border-color: #cea468;
+  color: #f3d9a4;
+}
+
+html[data-theme="soft"] .cfb-pop-item:hover,
+html[data-theme="light"] .cfb-pop-item:hover,
+html[data-theme="royal"] .cfb-pop-item:hover {
+  background: var(--ft-surface-hover);
+}
+
+html[data-theme="light"] .cfb-pop-item.selected {
+  background: var(--ft-accent-soft);
+  border-color: var(--ft-primary);
   color: var(--ft-text);
 }
 

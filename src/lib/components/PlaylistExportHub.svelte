@@ -7,7 +7,11 @@
     isTauriDesktop,
   } from "$lib/stores/projectStore.svelte";
   import ClipFilterBar from "$lib/components/ClipFilterBar.svelte";
-  import type { ExportMode, PresentationSlide, ResolvedPlaylistClip } from "$lib/types";
+  import type {
+    ExportMode,
+    PresentationSlide,
+    ResolvedPlaylistClip,
+  } from "$lib/types";
   import {
     Play,
     Pause,
@@ -165,27 +169,55 @@
     exportStatusMessage = `${toAdd.length} klip ditambahkan ke "${activeDeck.title}".`;
   }
 
+  let deckFormMode = $state<null | "create" | "rename" | "delete">(null);
+  let deckNameDraft = $state("");
+  let deckInputEl = $state<HTMLInputElement | null>(null);
+
+  async function focusDeckInput() {
+    await tick();
+    deckInputEl?.focus();
+    deckInputEl?.select();
+  }
+
   function handleCreateDeck() {
-    const title = prompt(
-      "Nama presentasi baru:",
-      `Presentasi ${projectStore.presentationDecks.length + 1}`,
-    );
-    if (title === null) return;
-    projectStore.createPresentationDeck(title);
+    if (deckFormMode === "create") {
+      deckFormMode = null;
+      return;
+    }
+    deckNameDraft = `Presentasi ${projectStore.presentationDecks.length + 1}`;
+    deckFormMode = "create";
+    focusDeckInput();
   }
 
   function handleRenameDeck() {
-    const title = prompt("Ubah nama presentasi:", activeDeck.title);
-    if (title !== null && title.trim()) {
-      projectStore.renamePresentationDeck(activeDeck.id, title);
+    if (deckFormMode === "rename") {
+      deckFormMode = null;
+      return;
     }
+    deckNameDraft = activeDeck.title;
+    deckFormMode = "rename";
+    focusDeckInput();
   }
 
   function handleDeleteDeck() {
     if (projectStore.presentationDecks.length <= 1) return;
-    if (confirm(`Hapus presentasi "${activeDeck.title}"?`)) {
-      projectStore.deletePresentationDeck(activeDeck.id);
+    deckFormMode = deckFormMode === "delete" ? null : "delete";
+  }
+
+  function submitDeckForm() {
+    const clean = deckNameDraft.trim();
+    if (!clean) return;
+    if (deckFormMode === "create") {
+      projectStore.createPresentationDeck(clean);
+    } else if (deckFormMode === "rename") {
+      projectStore.renamePresentationDeck(activeDeck.id, clean);
     }
+    deckFormMode = null;
+  }
+
+  function confirmDeleteDeck() {
+    projectStore.deletePresentationDeck(activeDeck.id);
+    deckFormMode = null;
   }
 
   function handleAddTitleSlide() {
@@ -236,13 +268,24 @@
         const chosen = await open({
           title: "Pilih Video Sisipan MP4 / MOV",
           multiple: false,
-          filters: [{ name: "Video", extensions: ["mp4", "mov", "mkv", "webm"] }],
+          filters: [
+            { name: "Video", extensions: ["mp4", "mov", "mkv", "webm"] },
+          ],
         });
         if (typeof chosen === "string" && chosen) {
           const src = convertFileSrc(chosen);
           const dur = await probeVideoDuration(src);
-          const name = chosen.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Video Sisipan";
-          projectStore.addExternalVideoSlideToActiveDeck(name, chosen, src, dur);
+          const name =
+            chosen
+              .split(/[\\/]/)
+              .pop()
+              ?.replace(/\.[^.]+$/, "") || "Video Sisipan";
+          projectStore.addExternalVideoSlideToActiveDeck(
+            name,
+            chosen,
+            src,
+            dur,
+          );
         }
       } catch (err: any) {
         exportStatusMessage = `Gagal memuat video sisipan: ${err?.message || err}`;
@@ -285,7 +328,8 @@
 
   async function handleExportHtmlStats() {
     if (projectStore.tags.length === 0) {
-      exportStatusMessage = "Belum ada klip momen untuk diekspor ke Laporan HTML.";
+      exportStatusMessage =
+        "Belum ada klip momen untuk diekspor ke Laporan HTML.";
       return;
     }
     try {
@@ -428,7 +472,12 @@
     const h = presentationTelCanvasEl.height / dpr;
 
     ctx.save();
-    ctx.clearRect(0, 0, presentationTelCanvasEl.width, presentationTelCanvasEl.height);
+    ctx.clearRect(
+      0,
+      0,
+      presentationTelCanvasEl.width,
+      presentationTelCanvasEl.height,
+    );
     ctx.scale(dpr, dpr);
 
     const clip = activePreviewClip;
@@ -610,7 +659,11 @@
 
     const ct = presentationVideoEl.currentTime;
     const speedSegs = getEffectiveSpeedSegmentsForTag(clip.tag);
-    if (speedSegs.length > 0 && !presentationVideoEl.paused && !isPreviewFreezing) {
+    if (
+      speedSegs.length > 0 &&
+      !presentationVideoEl.paused &&
+      !isPreviewFreezing
+    ) {
       const hit = speedSegs.find((s) => ct >= s.startTime && ct < s.endTime);
       const nextRate = hit ? hit.rate : 1.0;
       if (Math.abs(presentationVideoEl.playbackRate - nextRate) > 0.01) {
@@ -663,7 +716,11 @@
 
     if (!isPreviewFreezing && ct >= clip.tag.endTime) {
       presentationVideoEl.playbackRate = 1.0;
-      if (clip.useTelestration && clip.tag.appendCleanReplay && !isPreviewReplayPass) {
+      if (
+        clip.useTelestration &&
+        clip.tag.appendCleanReplay &&
+        !isPreviewReplayPass
+      ) {
         isPreviewReplayPass = true;
         presentationVideoEl.currentTime = clip.tag.startTime;
         return;
@@ -716,7 +773,9 @@
       return;
     }
 
-    const slideToResolvedClip = (s: Extract<PresentationSlide, { kind: "clip" }>): ResolvedPlaylistClip => {
+    const slideToResolvedClip = (
+      s: Extract<PresentationSlide, { kind: "clip" }>,
+    ): ResolvedPlaylistClip => {
       const mId = s.matchId || "__active__";
       const matchSrc =
         mId === "__active__"
@@ -726,17 +785,23 @@
         key: s.id,
         matchId: mId,
         matchTitle: s.matchTitle || matchSrc?.title || projectStore.videoTitle,
-        videoFilePath: s.videoFilePath ?? matchSrc?.videoFilePath ?? projectStore.videoFilePath,
+        videoFilePath:
+          s.videoFilePath ??
+          matchSrc?.videoFilePath ??
+          projectStore.videoFilePath,
         videoSrc: s.videoSrc ?? matchSrc?.videoSrc ?? projectStore.videoSrc,
         chromaFloorConfig: s.chromaFloorConfig ?? matchSrc?.chromaFloorConfig,
         tag: s.tag,
-        hasTelestration: (s.tag.drawings?.length ?? 0) > 0 || Boolean(s.tag.voiceoverAudioBase64),
+        hasTelestration:
+          (s.tag.drawings?.length ?? 0) > 0 ||
+          Boolean(s.tag.voiceoverAudioBase64),
         useTelestration: s.showTelestration !== false,
       };
     };
 
     const clipSlides = sourceSlides.filter(
-      (s): s is Extract<PresentationSlide, { kind: "clip" }> => s.kind === "clip",
+      (s): s is Extract<PresentationSlide, { kind: "clip" }> =>
+        s.kind === "clip",
     );
 
     isExporting = true;
@@ -1043,7 +1108,10 @@
               renderedClips.push(tempImgPath);
             } else if (slide.kind === "clip") {
               const clip = slideToResolvedClip(slide);
-              if (activeDeck.showTitleCardBeforeClip && !slide.id.startsWith("extvid-")) {
+              if (
+                activeDeck.showTitleCardBeforeClip &&
+                !slide.id.startsWith("extvid-")
+              ) {
                 exportStatusMessage = `Merender kartu judul ${i + 1}/${sourceSlides.length}: ${clip.tag.title}...`;
                 const cardB64 = renderClipTitleCardDataUrl({
                   matchTitle: clip.matchTitle,
@@ -1071,7 +1139,8 @@
               await renderClipToPath(clip, tempClipPath);
               renderedClips.push(tempClipPath);
             }
-            exportProgress = 15 + Math.floor(((i + 1) / sourceSlides.length) * 70);
+            exportProgress =
+              15 + Math.floor(((i + 1) / sourceSlides.length) * 70);
           }
 
           exportStatusMessage =
@@ -1337,12 +1406,31 @@
       </button>
       {#if showMoreExportMenu}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div class="hd-dropdown" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-          <button type="button" class="hd-dd-item" onclick={() => { showMoreExportMenu = false; exportCSVStats(); }}>
+        <div
+          class="hd-dropdown"
+          role="menu"
+          tabindex="-1"
+          onclick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            class="hd-dd-item"
+            onclick={() => {
+              showMoreExportMenu = false;
+              exportCSVStats();
+            }}
+          >
             <FileSpreadsheet size={13} />
             <span>Ekspor Rekap CSV</span>
           </button>
-          <button type="button" class="hd-dd-item" onclick={() => { showMoreExportMenu = false; handleExportMatchPdf(); }}>
+          <button
+            type="button"
+            class="hd-dd-item"
+            onclick={() => {
+              showMoreExportMenu = false;
+              handleExportMatchPdf();
+            }}
+          >
             <Download size={13} />
             <span>Laporan PDF (A4)</span>
           </button>
@@ -1354,7 +1442,6 @@
 
 <svelte:window onclick={() => (showMoreExportMenu = false)} />
 <div class="playlist-export-hub">
-
   <!-- MAIN BODY: MOMEN 3-COLUMN LAYOUT (CLIPS SOURCE | PREVIEW STAGE | PRESENTASI & EXPORT) -->
   <div class="hub-grid">
     <!-- COL 1: FILTER + CLIPS LIST -->
@@ -1365,9 +1452,7 @@
         <div class="items-header">
           <div class="title-wrap">
             <Layers size={15} />
-            <span class="title-text"
-              >Klip ({filteredClips.length})</span
-            >
+            <span class="title-text">Klip ({filteredClips.length})</span>
           </div>
           <div class="items-hdr-actions">
             {#if filteredClips.length > 0}
@@ -1385,7 +1470,10 @@
                 title="Kirim klip tercentang (atau semua hasil saring) ke keranjang Presentasi aktif"
               >
                 <ArrowRight size={12} />
-                <span>Ke Presentasi ({selectedClipKeys.length || filteredClips.length})</span>
+                <span
+                  >Ke Presentasi ({selectedClipKeys.length ||
+                    filteredClips.length})</span
+                >
               </button>
             {/if}
           </div>
@@ -1431,9 +1519,13 @@
                   >
                     {clip.tag.category}
                   </span>
-                  <span class="item-title" title={clip.tag.title}>{clip.tag.title}</span>
+                  <span class="item-title" title={clip.tag.title}
+                    >{clip.tag.title}</span
+                  >
                   <span class="meta-time">
-                    {fmtClipClock(clip.tag.startTime)}–{fmtClipClock(clip.tag.endTime)}
+                    {fmtClipClock(clip.tag.startTime)}–{fmtClipClock(
+                      clip.tag.endTime,
+                    )}
                   </span>
                 </div>
 
@@ -1554,10 +1646,15 @@
               onseeked={drawPresentationOverlay}
               ontimeupdate={handlePresentationTimeUpdate}
             ></video>
-            <canvas bind:this={presentationTelCanvasEl} class="pres-tel-canvas"></canvas>
+            <canvas bind:this={presentationTelCanvasEl} class="pres-tel-canvas"
+            ></canvas>
             {#if isPreviewFreezing}
               <div class="pres-hud-pill">
-                <span>JEDA ANALISIS · {Math.max(0, previewFreezeRemaining).toFixed(1)}s</span>
+                <span
+                  >JEDA ANALISIS · {Math.max(0, previewFreezeRemaining).toFixed(
+                    1,
+                  )}s</span
+                >
               </div>
             {:else if isPreviewReplayPass}
               <div class="pres-hud-pill replay">
@@ -1569,7 +1666,8 @@
               <Film size={36} />
               <p>Pilih klip di kiri atau klik Putar</p>
               <span
-                >Klik klip untuk pratinjau cepat, atau kirim ke Presentasi di sebelah kanan.</span
+                >Klik klip untuk pratinjau cepat, atau kirim ke Presentasi di
+                sebelah kanan.</span
               >
             </div>
           {/if}
@@ -1604,9 +1702,12 @@
               <button
                 type="button"
                 class="vol-mute-btn"
-                class:muted={projectStore.videoMuted || projectStore.videoVolume === 0}
+                class:muted={projectStore.videoMuted ||
+                  projectStore.videoVolume === 0}
                 onclick={() => projectStore.toggleVideoMute()}
-                aria-label={projectStore.videoMuted ? "Bunyikan Audio" : "Bisukan Audio"}
+                aria-label={projectStore.videoMuted
+                  ? "Bunyikan Audio"
+                  : "Bisukan Audio"}
               >
                 {#if projectStore.videoMuted || projectStore.videoVolume === 0}
                   <VolumeX size={13} />
@@ -1620,6 +1721,7 @@
                 max="1"
                 step="0.05"
                 value={projectStore.videoMuted ? 0 : projectStore.videoVolume}
+                style="--vol-pct: {projectStore.videoMuted ? 0 : Math.round(projectStore.videoVolume * 100)}%;"
                 oninput={(e) =>
                   projectStore.setVideoVolume(
                     parseFloat((e.currentTarget as HTMLInputElement).value),
@@ -1666,469 +1768,6 @@
         {#if isExporting || exportProgress > 0}
           <div class="progress-wrap deck-progress-mini">
             <div class="progress-bar-bg">
-              <div class="progress-bar-fill" style="width: {exportProgress}%"></div>
-            </div>
-            <div class="progress-meta">
-              <span class="status-msg">{exportStatusMessage}</span>
-              <span class="pct-num">{exportProgress}%</span>
-            </div>
-          </div>
-        {/if}
-        {#if exportSuccessPath}
-          <div class="success-box">
-            <CheckCircle2 size={16} />
-            <span>File berhasil dirender: {exportSuccessPath}</span>
-          </div>
-        {/if}
-      <!-- MULTI-PRESENTATION DECK BASKET (MOMEN STYLE) -->
-      <div class="export-config-card deck-basket-card">
-        <div class="deck-top-bar">
-          <select
-            class="deck-select"
-            value={activeDeck.id}
-            onchange={(e) =>
-              projectStore.selectPresentationDeck(e.currentTarget.value)}
-            aria-label="Pilih Deck Presentasi"
-          >
-            {#each projectStore.presentationDecks as deck (deck.id)}
-              <option value={deck.id}
-                >{deck.title} ({deck.slides.length})</option
-              >
-            {/each}
-          </select>
-          <button
-            type="button"
-            class="deck-icon-btn"
-            onclick={handleCreateDeck}
-            title="Buat presentasi baru"
-          >
-            <Plus size={13} />
-          </button>
-          <button
-            type="button"
-            class="deck-icon-btn"
-            onclick={handleRenameDeck}
-            title="Ubah nama presentasi"
-          >
-            <Pencil size={12} />
-          </button>
-          <button
-            type="button"
-            class="deck-icon-btn danger"
-            disabled={projectStore.presentationDecks.length <= 1}
-            onclick={handleDeleteDeck}
-            title="Hapus presentasi ini"
-          >
-            <Trash2 size={12} />
-          </button>
-        </div>
-
-        <label class="deck-title-card-toggle">
-          <div class="dtct-text">
-            <strong>Kartu judul sebelum tiap klip (2 detik)</strong>
-            <span>Pertandingan, menit, dan tag tampil 2 detik sebelum klip diputar.</span>
-          </div>
-          <input
-            type="checkbox"
-            checked={activeDeck.showTitleCardBeforeClip}
-            onchange={(e) =>
-              projectStore.setActiveDeckTitleCard(
-                e.currentTarget.checked,
-                activeDeck.titleCardDurationSec || 2,
-              )}
-          />
-        </label>
-
-        <div class="deck-slides-list">
-          {#if activeDeck.slides.length === 0}
-            <div class="deck-empty-hint">
-              Keranjang presentasi masih kosong. Klik <strong>Ke Presentasi</strong> di kiri, atau gunakan seluruh {filteredClips.length} klip terfilter saat ekspor.
-            </div>
-          {:else}
-            {#each activeDeck.slides as slide, idx (slide.id)}
-              <div class="deck-slide-row">
-                <span class="deck-kind-badge kind-{slide.kind}">
-                  {slide.kind === "title"
-                    ? "JUDUL"
-                    : slide.kind === "image"
-                      ? "GAMBAR"
-                      : slide.id.startsWith("extvid-")
-                        ? "VIDEO"
-                        : "KLIP"}
-                </span>
-                <span class="deck-slide-title">{slide.title}</span>
-                {#if slide.kind === "clip" && !slide.id.startsWith("extvid-")}
-                  <button
-                    type="button"
-                    class="btn-tel-toggle"
-                    class:active={slide.showTelestration !== false}
-                    onclick={() =>
-                      projectStore.toggleActiveDeckClipTelestration(slide.id)}
-                    title="Toggle Telestrasi untuk klip ini"
-                  >
-                    <Sparkles size={10} />
-                  </button>
-                {/if}
-                <button
-                  type="button"
-                  class="btn-order"
-                  disabled={idx === 0}
-                  onclick={() => projectStore.moveActiveDeckSlide(idx, -1)}
-                  title="Naikkan"
-                >
-                  <MoveUp size={11} />
-                </button>
-                <button
-                  type="button"
-                  class="btn-order"
-                  disabled={idx === activeDeck.slides.length - 1}
-                  onclick={() => projectStore.moveActiveDeckSlide(idx, 1)}
-                  title="Turunkan"
-                >
-                  <MoveDown size={11} />
-                </button>
-                <button
-                  type="button"
-                  class="btn-del"
-                  onclick={() => projectStore.removeActiveDeckSlide(slide.id)}
-                  title="Hapus dari presentasi"
-                >
-                  <Trash2 size={11} />
-                </button>
-              </div>
-            {/each}
-          {/if}
-        </div>
-
-        <div class="deck-insert-bar">
-          <button
-            type="button"
-            class="deck-ins-btn"
-            onclick={() => (showTitleSlideForm = !showTitleSlideForm)}
-          >
-            <Type size={12} />
-            <span>Judul</span>
-          </button>
-          <button
-            type="button"
-            class="deck-ins-btn"
-            onclick={() => deckImageInputEl?.click()}
-          >
-            <ImageIcon size={12} />
-            <span>Gambar</span>
-          </button>
-          <button
-            type="button"
-            class="deck-ins-btn"
-            onclick={handleAddDeckVideoClick}
-          >
-            <Video size={12} />
-            <span>Video</span>
-          </button>
-          <input
-            bind:this={deckImageInputEl}
-            type="file"
-            accept="image/*"
-            class="hidden"
-            onchange={handleDeckImageSelected}
-          />
-          <input
-            bind:this={deckVideoInputEl}
-            type="file"
-            accept="video/*"
-            class="hidden"
-            onchange={handleDeckVideoInputSelected}
-          />
-        </div>
-
-        {#if showTitleSlideForm}
-          <div class="deck-title-form">
-            <input
-              type="text"
-              placeholder="Judul Slide (mis. Babak 1 — Pressing)"
-              bind:value={newSlideTitle}
-              class="dtf-input"
-            />
-            <input
-              type="text"
-              placeholder="Subjudul opsional..."
-              bind:value={newSlideSubtitle}
-              class="dtf-input"
-            />
-            <div class="dtf-actions">
-              <input
-                type="color"
-                bind:value={newSlideBgColor}
-                title="Warna latar slide"
-              />
-              <button
-                type="button"
-                class="btn-res"
-                onclick={() => (showTitleSlideForm = false)}>Batal</button
-              >
-              <button
-                type="button"
-                class="btn-res active"
-                onclick={handleAddTitleSlide}>Sisipkan</button
-              >
-            </div>
-          </div>
-        {/if}
-
-        <div class="deck-bottom-ctas">
-          <button
-            type="button"
-            class="btn-deck-pres"
-            onclick={handleOpenPresentationFromDeck}
-          >
-            <MonitorPlay size={14} />
-            <span>Putar Layar Penuh</span>
-          </button>
-          <button
-            type="button"
-            class="btn-deck-merge"
-            disabled={isExporting}
-            onclick={() => {
-              exportMode = "merged_video";
-              triggerExport();
-            }}
-          >
-            <Film size={14} />
-            <span>Jadikan Satu Video</span>
-          </button>
-        </div>
-      </div>
-      {:else}
-      <div class="export-config-card">
-        <div class="config-header">
-          <Settings2 size={16} />
-          <span>Pengaturan Format Ekspor Video</span>
-        </div>
-
-        <!-- 3 ONCE SPORT EXPORT MODES -->
-        <div class="mode-select-group">
-          <label
-            class="mode-option"
-            class:selected={exportMode === "merged_video"}
-          >
-            <input type="radio" bind:group={exportMode} value="merged_video" />
-            <div class="mode-text">
-              <span class="mode-title"
-                >1. Gabung Menjadi 1 Video Utuh (Merge)</span
-              >
-              <span class="mode-desc">
-                Menggabungkan seluruh klip playlist menjadi 1 file video MP4
-                bersambung. Sangat cocok untuk rapat analisis tim.
-              </span>
-            </div>
-          </label>
-
-          <label
-            class="mode-option"
-            class:selected={exportMode === "separate_clips"}
-          >
-            <input
-              type="radio"
-              bind:group={exportMode}
-              value="separate_clips"
-            />
-            <div class="mode-text">
-              <span class="mode-title">2. Ekspor Klip Terpisah di 1 Folder</span
-              >
-              <span class="mode-desc">
-                Merender setiap aksi ke file mandiri: Klip_01_Gol.mp4,
-                Klip_02_Pressing.mp4, dll.
-              </span>
-            </div>
-          </label>
-
-          <label
-            class="mode-option"
-            class:selected={exportMode === "grouped_folders"}
-          >
-            <input
-              type="radio"
-              bind:group={exportMode}
-              value="grouped_folders"
-            />
-            <div class="mode-text">
-              <span class="mode-title">3. Kelompokkan ke Folder Aksi</span>
-              <span class="mode-desc">
-                Otomatis membuat subfolder sesuai nama aksi: folder Gol/, folder
-                Set_Piece/, folder Transisi/.
-              </span>
-            </div>
-          </label>
-        </div>
-
-        <!-- DRAWINGS & PAUSE CHECKBOX -->
-        <div class="options-checklist">
-          <label class="check-label">
-            <input
-              type="checkbox"
-              checked={projectStore.globalIncludeTelestration}
-              onchange={(e) =>
-                projectStore.setAllClipsTelestration(e.currentTarget.checked)}
-            />
-            <span
-              >Sertakan Anotasi Telestrasi & Waktu Jeda Freeze-Frame (Global)</span
-            >
-          </label>
-
-          <div class="res-row">
-            <span class="res-title">Resolusi Output Video:</span>
-            <div class="res-buttons">
-              <button
-                class="btn-res"
-                class:active={outputResolution === "1080p"}
-                onclick={() => (outputResolution = "1080p")}
-              >
-                1080p (Full HD)
-              </button>
-              <button
-                class="btn-res"
-                class:active={outputResolution === "720p"}
-                onclick={() => (outputResolution = "720p")}
-              >
-                720p (HD)
-              </button>
-            </div>
-          </div>
-
-          <div class="res-row">
-            <span class="res-title">Rasio Video:</span>
-            <div class="res-buttons">
-              <button
-                class="btn-res"
-                class:active={outputAspectRatio === "16:9"}
-                onclick={() => (outputAspectRatio = "16:9")}
-              >
-                16:9 Landscape
-              </button>
-              <button
-                class="btn-res"
-                class:active={outputAspectRatio === "9:16"}
-                onclick={() => (outputAspectRatio = "9:16")}
-              >
-                9:16 Reels / IG
-              </button>
-            </div>
-          </div>
-
-          <div class="res-row">
-            <span class="res-title">Kualitas (CRF):</span>
-            <div class="res-buttons">
-              <button
-                class="btn-res"
-                class:active={outputCrf === 18}
-                onclick={() => (outputCrf = 18)}
-              >
-                Tinggi (18)
-              </button>
-              <button
-                class="btn-res"
-                class:active={outputCrf === 23}
-                onclick={() => (outputCrf = 23)}
-              >
-                Standar (23)
-              </button>
-              <button
-                class="btn-res"
-                class:active={outputCrf === 28}
-                onclick={() => (outputCrf = 28)}
-              >
-                Ringan WA (28)
-              </button>
-            </div>
-          </div>
-
-          {#if filteredClips.length > 0}
-            <div class="res-row">
-              <span class="res-title"
-                >Estimasi Ukuran ({totalEstimatedDurationSec.toFixed(0)} dtk):</span
-              >
-              <span class="btn-res active">{estimatedTotalSizeText}</span>
-            </div>
-          {/if}
-
-          <div class="wm-export-box">
-            <input
-              bind:this={wmLogoInputEl}
-              type="file"
-              accept="image/*"
-              class="hidden"
-              onchange={handleWmLogoSelected}
-            />
-            <div class="wm-box-hdr">
-              <span class="res-title">Watermark Logo Klub di Video:</span>
-              <div class="wm-box-actions">
-                <button
-                  type="button"
-                  class="btn-res"
-                  onclick={() => wmLogoInputEl?.click()}
-                >
-                  {projectStore.clubLogoDataUrl
-                    ? "Ganti Logo"
-                    : "+ Upload Logo"}
-                </button>
-                {#if projectStore.clubLogoDataUrl}
-                  <button
-                    type="button"
-                    class="btn-res"
-                    class:active={projectStore.watermarkConfig.enabled}
-                    onclick={() => {
-                      projectStore.watermarkConfig.enabled =
-                        !projectStore.watermarkConfig.enabled;
-                      projectStore.markDirty();
-                    }}
-                  >
-                    {projectStore.watermarkConfig.enabled
-                      ? "Aktif"
-                      : "Nonaktif"}
-                  </button>
-                {/if}
-              </div>
-            </div>
-            {#if projectStore.clubLogoDataUrl && projectStore.watermarkConfig.enabled}
-              <div class="res-buttons">
-                {#each [{ id: "top-right", lbl: "Atas Kanan" }, { id: "top-left", lbl: "Atas Kiri" }, { id: "bottom-right", lbl: "Bawah Kanan" }, { id: "bottom-left", lbl: "Bawah Kiri" }] as pos}
-                  <button
-                    type="button"
-                    class="btn-res"
-                    class:active={projectStore.watermarkConfig.position ===
-                      pos.id}
-                    onclick={() => {
-                      projectStore.watermarkConfig.position = pos.id as any;
-                      projectStore.markDirty();
-                    }}
-                  >
-                    {pos.lbl}
-                  </button>
-                {/each}
-              </div>
-              <div class="res-row">
-                <span class="res-title"
-                  >Opasitas ({Math.round(
-                    projectStore.watermarkConfig.opacity * 100,
-                  )}%):</span
-                >
-                <input
-                  type="range"
-                  min="0.2"
-                  max="1"
-                  step="0.05"
-                  bind:value={projectStore.watermarkConfig.opacity}
-                  onchange={() => projectStore.markDirty()}
-                />
-              </div>
-            {/if}
-          </div>
-        </div>
-
-        <!-- PROGRESS & STATUS -->
-        {#if isExporting || exportProgress > 0}
-          <div class="progress-wrap">
-            <div class="progress-bar-bg">
               <div
                 class="progress-bar-fill"
                 style="width: {exportProgress}%"
@@ -2140,94 +1779,625 @@
             </div>
           </div>
         {/if}
-
         {#if exportSuccessPath}
           <div class="success-box">
             <CheckCircle2 size={16} />
             <span>File berhasil dirender: {exportSuccessPath}</span>
           </div>
         {/if}
+        <!-- MULTI-PRESENTATION DECK BASKET (MOMEN STYLE) -->
+        <div class="export-config-card deck-basket-card">
+          <div class="deck-top-bar">
+            <select
+              class="deck-select"
+              value={activeDeck.id}
+              onchange={(e) => {
+                deckFormMode = null;
+                projectStore.selectPresentationDeck(e.currentTarget.value);
+              }}
+              aria-label="Pilih Deck Presentasi"
+            >
+              {#each projectStore.presentationDecks as deck (deck.id)}
+                <option value={deck.id}
+                  >{deck.title} ({deck.slides.length})</option
+                >
+              {/each}
+            </select>
+            <button
+              type="button"
+              class="deck-icon-btn"
+              class:active={deckFormMode === "create"}
+              onclick={handleCreateDeck}
+              title="Buat presentasi baru"
+            >
+              <Plus size={13} />
+            </button>
+            <button
+              type="button"
+              class="deck-icon-btn"
+              class:active={deckFormMode === "rename"}
+              onclick={handleRenameDeck}
+              title="Ubah nama presentasi"
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              type="button"
+              class="deck-icon-btn danger"
+              class:active={deckFormMode === "delete"}
+              disabled={projectStore.presentationDecks.length <= 1}
+              onclick={handleDeleteDeck}
+              title={projectStore.presentationDecks.length <= 1
+                ? "Minimal harus ada 1 presentasi (klik + untuk membuat presentasi baru dulu)"
+                : "Hapus presentasi ini"}
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
 
-        <button
-          class="btn-render-action"
-          onclick={triggerExport}
-          disabled={isExporting}
-        >
-          <Film size={16} />
-          <span
-            >{isExporting
-              ? "Sedang Memproses Render..."
-              : "Render & Simpan Video"}</span
-          >
-        </button>
-      </div>
+          {#if deckFormMode === "create" || deckFormMode === "rename"}
+            <div class="deck-inline-form">
+              <input
+                bind:this={deckInputEl}
+                type="text"
+                class="dif-input"
+                bind:value={deckNameDraft}
+                placeholder={deckFormMode === "create" ? "Nama presentasi baru..." : "Nama presentasi..."}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    submitDeckForm();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    deckFormMode = null;
+                  }
+                }}
+              />
+              <button
+                type="button"
+                class="dif-btn primary"
+                disabled={!deckNameDraft.trim()}
+                onclick={submitDeckForm}
+              >
+                {deckFormMode === "create" ? "Buat" : "Simpan"}
+              </button>
+              <button
+                type="button"
+                class="dif-btn"
+                onclick={() => (deckFormMode = null)}
+              >
+                Batal
+              </button>
+            </div>
+          {:else if deckFormMode === "delete"}
+            <div class="deck-inline-form">
+              <span class="dif-confirm-text">Hapus "{activeDeck.title}"?</span>
+              <button type="button" class="dif-btn danger" onclick={confirmDeleteDeck}>
+                Hapus
+              </button>
+              <button type="button" class="dif-btn" onclick={() => (deckFormMode = null)}>
+                Batal
+              </button>
+            </div>
+          {/if}
 
-      <!-- INTEROPERABILITY & MULTI-SHEET REPORTS CARD -->
-      <div class="export-config-card interop-card">
-        <div class="config-header">
-          <FileCode2 size={16} />
-          <span>Interoperabilitas & Laporan Industri</span>
+          <label class="deck-title-card-toggle">
+            <div class="dtct-text">
+              <strong>Kartu judul sebelum tiap klip (2 detik)</strong>
+              <span
+                >Pertandingan, menit, dan tag tampil 2 detik sebelum klip
+                diputar.</span
+              >
+            </div>
+            <input
+              type="checkbox"
+              checked={activeDeck.showTitleCardBeforeClip}
+              onchange={(e) =>
+                projectStore.setActiveDeckTitleCard(
+                  e.currentTarget.checked,
+                  activeDeck.titleCardDurationSec || 2,
+                )}
+            />
+          </label>
+
+          <div class="deck-slides-list">
+            {#if activeDeck.slides.length === 0}
+              <div class="deck-empty-hint">
+                Keranjang presentasi masih kosong. Klik <strong
+                  >Ke Presentasi</strong
+                >
+                di kiri, atau gunakan seluruh {filteredClips.length} klip terfilter
+                saat ekspor.
+              </div>
+            {:else}
+              {#each activeDeck.slides as slide, idx (slide.id)}
+                <div class="deck-slide-row">
+                  <span class="deck-kind-badge kind-{slide.kind}">
+                    {slide.kind === "title"
+                      ? "JUDUL"
+                      : slide.kind === "image"
+                        ? "GAMBAR"
+                        : slide.id.startsWith("extvid-")
+                          ? "VIDEO"
+                          : "KLIP"}
+                  </span>
+                  <span class="deck-slide-title">{slide.title}</span>
+                  {#if slide.kind === "clip" && !slide.id.startsWith("extvid-")}
+                    <button
+                      type="button"
+                      class="btn-tel-toggle"
+                      class:active={slide.showTelestration !== false}
+                      onclick={() =>
+                        projectStore.toggleActiveDeckClipTelestration(slide.id)}
+                      title="Toggle Telestrasi untuk klip ini"
+                    >
+                      <Sparkles size={10} />
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="btn-order"
+                    disabled={idx === 0}
+                    onclick={() => projectStore.moveActiveDeckSlide(idx, -1)}
+                    title="Naikkan"
+                  >
+                    <MoveUp size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-order"
+                    disabled={idx === activeDeck.slides.length - 1}
+                    onclick={() => projectStore.moveActiveDeckSlide(idx, 1)}
+                    title="Turunkan"
+                  >
+                    <MoveDown size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-del"
+                    onclick={() => projectStore.removeActiveDeckSlide(slide.id)}
+                    title="Hapus dari presentasi"
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              {/each}
+            {/if}
+          </div>
+
+          <div class="deck-insert-bar">
+            <button
+              type="button"
+              class="deck-ins-btn"
+              onclick={() => (showTitleSlideForm = !showTitleSlideForm)}
+            >
+              <Type size={12} />
+              <span>Judul</span>
+            </button>
+            <button
+              type="button"
+              class="deck-ins-btn"
+              onclick={() => deckImageInputEl?.click()}
+            >
+              <ImageIcon size={12} />
+              <span>Gambar</span>
+            </button>
+            <button
+              type="button"
+              class="deck-ins-btn"
+              onclick={handleAddDeckVideoClick}
+            >
+              <Video size={12} />
+              <span>Video</span>
+            </button>
+            <input
+              bind:this={deckImageInputEl}
+              type="file"
+              accept="image/*"
+              class="hidden"
+              onchange={handleDeckImageSelected}
+            />
+            <input
+              bind:this={deckVideoInputEl}
+              type="file"
+              accept="video/*"
+              class="hidden"
+              onchange={handleDeckVideoInputSelected}
+            />
+          </div>
+
+          {#if showTitleSlideForm}
+            <div class="deck-title-form">
+              <input
+                type="text"
+                placeholder="Judul Slide (mis. Babak 1 — Pressing)"
+                bind:value={newSlideTitle}
+                class="dtf-input"
+              />
+              <input
+                type="text"
+                placeholder="Subjudul opsional..."
+                bind:value={newSlideSubtitle}
+                class="dtf-input"
+              />
+              <div class="dtf-actions">
+                <input
+                  type="color"
+                  bind:value={newSlideBgColor}
+                  title="Warna latar slide"
+                />
+                <button
+                  type="button"
+                  class="btn-res"
+                  onclick={() => (showTitleSlideForm = false)}>Batal</button
+                >
+                <button
+                  type="button"
+                  class="btn-res active"
+                  onclick={handleAddTitleSlide}>Sisipkan</button
+                >
+              </div>
+            </div>
+          {/if}
+
+          <div class="deck-bottom-ctas">
+            <button
+              type="button"
+              class="btn-deck-pres"
+              onclick={handleOpenPresentationFromDeck}
+            >
+              <MonitorPlay size={14} />
+              <span>Putar Layar Penuh</span>
+            </button>
+            <button
+              type="button"
+              class="btn-deck-merge"
+              disabled={isExporting}
+              onclick={() => {
+                exportMode = "merged_video";
+                triggerExport();
+              }}
+            >
+              <Film size={14} />
+              <span>Jadikan Satu Video</span>
+            </button>
+          </div>
         </div>
-        <div class="interop-grid">
+      {:else}
+        <div class="export-config-card">
+          <div class="config-header">
+            <Settings2 size={16} />
+            <span>Pengaturan Format Ekspor Video</span>
+          </div>
+
+          <!-- 3 ONCE SPORT EXPORT MODES -->
+          <div class="mode-select-group">
+            <label
+              class="mode-option"
+              class:selected={exportMode === "merged_video"}
+            >
+              <input
+                type="radio"
+                bind:group={exportMode}
+                value="merged_video"
+              />
+              <div class="mode-text">
+                <span class="mode-title"
+                  >1. Gabung Menjadi 1 Video Utuh (Merge)</span
+                >
+                <span class="mode-desc">
+                  Menggabungkan seluruh klip playlist menjadi 1 file video MP4
+                  bersambung. Sangat cocok untuk rapat analisis tim.
+                </span>
+              </div>
+            </label>
+
+            <label
+              class="mode-option"
+              class:selected={exportMode === "separate_clips"}
+            >
+              <input
+                type="radio"
+                bind:group={exportMode}
+                value="separate_clips"
+              />
+              <div class="mode-text">
+                <span class="mode-title"
+                  >2. Ekspor Klip Terpisah di 1 Folder</span
+                >
+                <span class="mode-desc">
+                  Merender setiap aksi ke file mandiri: Klip_01_Gol.mp4,
+                  Klip_02_Pressing.mp4, dll.
+                </span>
+              </div>
+            </label>
+
+            <label
+              class="mode-option"
+              class:selected={exportMode === "grouped_folders"}
+            >
+              <input
+                type="radio"
+                bind:group={exportMode}
+                value="grouped_folders"
+              />
+              <div class="mode-text">
+                <span class="mode-title">3. Kelompokkan ke Folder Aksi</span>
+                <span class="mode-desc">
+                  Otomatis membuat subfolder sesuai nama aksi: folder Gol/,
+                  folder Set_Piece/, folder Transisi/.
+                </span>
+              </div>
+            </label>
+          </div>
+
+          <!-- DRAWINGS & PAUSE CHECKBOX -->
+          <div class="options-checklist">
+            <label class="check-label">
+              <input
+                type="checkbox"
+                checked={projectStore.globalIncludeTelestration}
+                onchange={(e) =>
+                  projectStore.setAllClipsTelestration(e.currentTarget.checked)}
+              />
+              <span
+                >Sertakan Anotasi Telestrasi & Waktu Jeda Freeze-Frame (Global)</span
+              >
+            </label>
+
+            <div class="res-row">
+              <span class="res-title">Resolusi Output Video:</span>
+              <div class="res-buttons">
+                <button
+                  class="btn-res"
+                  class:active={outputResolution === "1080p"}
+                  onclick={() => (outputResolution = "1080p")}
+                >
+                  1080p (Full HD)
+                </button>
+                <button
+                  class="btn-res"
+                  class:active={outputResolution === "720p"}
+                  onclick={() => (outputResolution = "720p")}
+                >
+                  720p (HD)
+                </button>
+              </div>
+            </div>
+
+            <div class="res-row">
+              <span class="res-title">Rasio Video:</span>
+              <div class="res-buttons">
+                <button
+                  class="btn-res"
+                  class:active={outputAspectRatio === "16:9"}
+                  onclick={() => (outputAspectRatio = "16:9")}
+                >
+                  16:9 Landscape
+                </button>
+                <button
+                  class="btn-res"
+                  class:active={outputAspectRatio === "9:16"}
+                  onclick={() => (outputAspectRatio = "9:16")}
+                >
+                  9:16 Reels / IG
+                </button>
+              </div>
+            </div>
+
+            <div class="res-row">
+              <span class="res-title">Kualitas (CRF):</span>
+              <div class="res-buttons">
+                <button
+                  class="btn-res"
+                  class:active={outputCrf === 18}
+                  onclick={() => (outputCrf = 18)}
+                >
+                  Tinggi (18)
+                </button>
+                <button
+                  class="btn-res"
+                  class:active={outputCrf === 23}
+                  onclick={() => (outputCrf = 23)}
+                >
+                  Standar (23)
+                </button>
+                <button
+                  class="btn-res"
+                  class:active={outputCrf === 28}
+                  onclick={() => (outputCrf = 28)}
+                >
+                  Ringan WA (28)
+                </button>
+              </div>
+            </div>
+
+            {#if filteredClips.length > 0}
+              <div class="res-row">
+                <span class="res-title"
+                  >Estimasi Ukuran ({totalEstimatedDurationSec.toFixed(0)} dtk):</span
+                >
+                <span class="btn-res active">{estimatedTotalSizeText}</span>
+              </div>
+            {/if}
+
+            <div class="wm-export-box">
+              <input
+                bind:this={wmLogoInputEl}
+                type="file"
+                accept="image/*"
+                class="hidden"
+                onchange={handleWmLogoSelected}
+              />
+              <div class="wm-box-hdr">
+                <span class="res-title">Watermark Logo Klub di Video:</span>
+                <div class="wm-box-actions">
+                  <button
+                    type="button"
+                    class="btn-res"
+                    onclick={() => wmLogoInputEl?.click()}
+                  >
+                    {projectStore.clubLogoDataUrl
+                      ? "Ganti Logo"
+                      : "+ Upload Logo"}
+                  </button>
+                  {#if projectStore.clubLogoDataUrl}
+                    <button
+                      type="button"
+                      class="btn-res"
+                      class:active={projectStore.watermarkConfig.enabled}
+                      onclick={() => {
+                        projectStore.watermarkConfig.enabled =
+                          !projectStore.watermarkConfig.enabled;
+                        projectStore.markDirty();
+                      }}
+                    >
+                      {projectStore.watermarkConfig.enabled
+                        ? "Aktif"
+                        : "Nonaktif"}
+                    </button>
+                  {/if}
+                </div>
+              </div>
+              {#if projectStore.clubLogoDataUrl && projectStore.watermarkConfig.enabled}
+                <div class="res-buttons">
+                  {#each [{ id: "top-right", lbl: "Atas Kanan" }, { id: "top-left", lbl: "Atas Kiri" }, { id: "bottom-right", lbl: "Bawah Kanan" }, { id: "bottom-left", lbl: "Bawah Kiri" }] as pos}
+                    <button
+                      type="button"
+                      class="btn-res"
+                      class:active={projectStore.watermarkConfig.position ===
+                        pos.id}
+                      onclick={() => {
+                        projectStore.watermarkConfig.position = pos.id as any;
+                        projectStore.markDirty();
+                      }}
+                    >
+                      {pos.lbl}
+                    </button>
+                  {/each}
+                </div>
+                <div class="res-row">
+                  <span class="res-title"
+                    >Opasitas ({Math.round(
+                      projectStore.watermarkConfig.opacity * 100,
+                    )}%):</span
+                  >
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="1"
+                    step="0.05"
+                    bind:value={projectStore.watermarkConfig.opacity}
+                    onchange={() => projectStore.markDirty()}
+                  />
+                </div>
+              {/if}
+            </div>
+          </div>
+
+          <!-- PROGRESS & STATUS -->
+          {#if isExporting || exportProgress > 0}
+            <div class="progress-wrap">
+              <div class="progress-bar-bg">
+                <div
+                  class="progress-bar-fill"
+                  style="width: {exportProgress}%"
+                ></div>
+              </div>
+              <div class="progress-meta">
+                <span class="status-msg">{exportStatusMessage}</span>
+                <span class="pct-num">{exportProgress}%</span>
+              </div>
+            </div>
+          {/if}
+
+          {#if exportSuccessPath}
+            <div class="success-box">
+              <CheckCircle2 size={16} />
+              <span>File berhasil dirender: {exportSuccessPath}</span>
+            </div>
+          {/if}
+
           <button
-            type="button"
-            class="btn-interop"
-            onclick={handleImportSportsCodeXmlClick}
+            class="btn-render-action"
+            onclick={triggerExport}
+            disabled={isExporting}
           >
-            <Upload size={13} />
-            <span>Impor XML (Once/SportsCode)</span>
-          </button>
-          <input
-            bind:this={xmlImportInputEl}
-            type="file"
-            accept=".xml"
-            onchange={handleXmlFileChange}
-            style="display: none;"
-          />
-          <button
-            type="button"
-            class="btn-interop"
-            onclick={handleExportSportsCodeXml}
-          >
-            <Download size={13} />
-            <span>Ekspor XML SportsCode</span>
-          </button>
-          <button
-            type="button"
-            class="btn-interop btn-interop-excel"
-            onclick={handleExportExcelWorkbook}
-          >
-            <FileSpreadsheet size={13} />
-            <span>Ekspor Excel (.xlsx)</span>
-          </button>
-          <button
-            type="button"
-            class="btn-interop btn-interop-pdf"
-            onclick={handleExportMatchPdf}
-          >
-            <Download size={13} />
-            <span>Laporan PDF 1-Klik (A4)</span>
-          </button>
-          <button
-            type="button"
-            class="btn-interop"
-            onclick={handleExportHtmlStats}
-            title="Ekspor file .html interaktif mandiri untuk dibuka langsung di HP / WhatsApp pemain"
-          >
-            <Globe size={13} />
-            <span>Statistik HTML (Mobile)</span>
-          </button>
-          <button
-            type="button"
-            class="btn-interop"
-            onclick={() => (isCloudOpen = true)}
-            title="Unggah proyek .futsal, statistik .html, atau video .mp4 ke Nextcloud / WebDAV / S3"
-          >
-            <CloudUpload size={13} />
-            <span>Upload Cloud (WebDAV / S3)</span>
+            <Film size={16} />
+            <span
+              >{isExporting
+                ? "Sedang Memproses Render..."
+                : "Render & Simpan Video"}</span
+            >
           </button>
         </div>
-      </div>
+
+        <!-- INTEROPERABILITY & MULTI-SHEET REPORTS CARD -->
+        <div class="export-config-card interop-card">
+          <div class="config-header">
+            <FileCode2 size={16} />
+            <span>Interoperabilitas & Laporan Industri</span>
+          </div>
+          <div class="interop-grid">
+            <button
+              type="button"
+              class="btn-interop"
+              onclick={handleImportSportsCodeXmlClick}
+            >
+              <Upload size={13} />
+              <span>Impor XML (Once/SportsCode)</span>
+            </button>
+            <input
+              bind:this={xmlImportInputEl}
+              type="file"
+              accept=".xml"
+              onchange={handleXmlFileChange}
+              style="display: none;"
+            />
+            <button
+              type="button"
+              class="btn-interop"
+              onclick={handleExportSportsCodeXml}
+            >
+              <Download size={13} />
+              <span>Ekspor XML SportsCode</span>
+            </button>
+            <button
+              type="button"
+              class="btn-interop btn-interop-excel"
+              onclick={handleExportExcelWorkbook}
+            >
+              <FileSpreadsheet size={13} />
+              <span>Ekspor Excel (.xlsx)</span>
+            </button>
+            <button
+              type="button"
+              class="btn-interop btn-interop-pdf"
+              onclick={handleExportMatchPdf}
+            >
+              <Download size={13} />
+              <span>Laporan PDF 1-Klik (A4)</span>
+            </button>
+            <button
+              type="button"
+              class="btn-interop"
+              onclick={handleExportHtmlStats}
+              title="Ekspor file .html interaktif mandiri untuk dibuka langsung di HP / WhatsApp pemain"
+            >
+              <Globe size={13} />
+              <span>Statistik HTML (Mobile)</span>
+            </button>
+            <button
+              type="button"
+              class="btn-interop"
+              onclick={() => (isCloudOpen = true)}
+              title="Unggah proyek .futsal, statistik .html, atau video .mp4 ke Nextcloud / WebDAV / S3"
+            >
+              <CloudUpload size={13} />
+              <span>Upload Cloud (WebDAV / S3)</span>
+            </button>
+          </div>
+        </div>
       {/if}
     </div>
   </div>
@@ -2327,7 +2497,10 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(275px, 325px) minmax(0, 1fr) minmax(325px, 390px);
+    grid-template-columns: minmax(275px, 325px) minmax(0, 1fr) minmax(
+        325px,
+        390px
+      );
     gap: 12px;
     padding: 12px 14px;
     overflow: hidden;
@@ -2585,9 +2758,40 @@
   }
 
   .vol-range-slider {
-    width: 64px;
+    -webkit-appearance: none;
+    appearance: none;
+    width: 58px;
+    min-width: 0;
     height: 4px;
-    accent-color: #38bdf8;
+    border-radius: 999px;
+    background: linear-gradient(
+      to right,
+      #38bdf8 var(--vol-pct, 100%),
+      rgba(148, 163, 184, 0.28) var(--vol-pct, 100%)
+    );
+    outline: none;
+    cursor: pointer;
+  }
+
+  .vol-range-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 1.5px solid #38bdf8;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+    cursor: pointer;
+  }
+
+  .vol-range-slider::-moz-range-thumb {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 1.5px solid #38bdf8;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
     cursor: pointer;
   }
 
@@ -3267,14 +3471,90 @@
     cursor: pointer;
   }
 
-  .deck-icon-btn.danger:hover:not(:disabled) {
+  .deck-icon-btn:hover:not(:disabled),
+  .deck-icon-btn.active {
+    border-color: #38bdf8;
+    color: #ffffff;
+    background: #12294a;
+  }
+
+  .deck-icon-btn.danger:hover:not(:disabled),
+  .deck-icon-btn.danger.active {
     border-color: #ef4444;
     color: #fca5a5;
+    background: rgba(127, 29, 29, 0.35);
   }
 
   .deck-icon-btn:disabled {
     opacity: 0.35;
     cursor: not-allowed;
+  }
+
+  .deck-inline-form {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 7px;
+    background: #07101f;
+    border: 1px solid #1e3b68;
+    border-radius: 7px;
+  }
+
+  .dif-input {
+    flex: 1;
+    min-width: 0;
+    background: #050b16;
+    border: 1px solid #244476;
+    border-radius: 5px;
+    color: #f8fafc;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 7px;
+    outline: none;
+  }
+
+  .dif-input:focus {
+    border-color: #38bdf8;
+  }
+
+  .dif-confirm-text {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    font-weight: 700;
+    color: #fca5a5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dif-btn {
+    background: #0f172a;
+    border: 1px solid #243b61;
+    color: #cbd5e1;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 4px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .dif-btn.primary {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+
+  .dif-btn.primary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .dif-btn.danger {
+    background: #dc2626;
+    border-color: #ef4444;
+    color: #ffffff;
   }
 
   .deck-title-card-toggle {

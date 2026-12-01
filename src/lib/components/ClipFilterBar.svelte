@@ -75,7 +75,7 @@
             : t.playerLabel
               ? [t.playerLabel]
               : [];
-        const unique = new Set(raw.map((p) => projectStore.normalizePlayerLabel(p)));
+        const unique = new Set(raw.map((p) => projectStore.normalizePlayerLabel(p)).filter(Boolean));
         for (const p of unique) {
           counts.set(p, (counts.get(p) ?? 0) + 1);
         }

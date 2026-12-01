@@ -210,16 +210,16 @@ export function importSportsCodeXml(xmlStr: string): VideoTagEvent[] {
         }
       }
 
-      const primaryPlayer = players[0] || '#9 Pivot';
+      const primaryPlayer = players[0] || '';
       out.push({
         id: `xml_${Date.now()}_${idx}`,
-        title: `${code} - ${primaryPlayer}`,
+        title: primaryPlayer ? `${code} - ${primaryPlayer}` : code,
         category: code,
         startTime: Number(start.toFixed(2)),
         endTime: Number(end.toFixed(2)),
         color: colorForCategory(code),
         playerLabel: primaryPlayer,
-        playersInvolved: players.length > 0 ? players : [primaryPlayer],
+        playersInvolved: players,
         labels: descriptors,
         teamSide: teamSide ?? (primaryPlayer.toLowerCase().includes('lawan') ? 'away' : 'home'),
         outcomeLabel: outcomeLabel ?? 'Gol / Sukses',
@@ -253,8 +253,8 @@ export function importSportsCodeXml(xmlStr: string): VideoTagEvent[] {
       startTime: Number(start.toFixed(2)),
       endTime: Number(end.toFixed(2)),
       color: colorForCategory(cat),
-      playerLabel: '#9 Pivot',
-      playersInvolved: ['#9 Pivot'],
+      playerLabel: '',
+      playersInvolved: [],
       rating: isBad ? '⚠️ Evaluasi' : isGood ? '⭐⭐⭐ Bagus' : undefined,
       favorite: isGood,
       pauseDuration: 3.0,
@@ -364,7 +364,7 @@ export function exportMultiSheetExcelXml(input: MultiSheetExportInput): string {
           : [];
     for (const p of ps) {
       const norm = normalizePlayerLabel(p);
-      if (!players.includes(norm)) players.push(norm);
+      if (norm && !players.includes(norm)) players.push(norm);
     }
   }
 
@@ -710,7 +710,7 @@ export function buildMultiSheetXlsxWorkbook(input: MultiSheetExportInput): XlsxW
           : [];
     for (const p of ps) {
       const norm = normalizePlayerLabel(p);
-      if (!players.includes(norm)) players.push(norm);
+      if (norm && !players.includes(norm)) players.push(norm);
     }
   }
   const matchesPlayer = (t: VideoTagEvent, p: string) =>

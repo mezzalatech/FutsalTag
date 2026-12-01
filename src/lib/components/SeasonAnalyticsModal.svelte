@@ -445,7 +445,7 @@
         const isAway = t.teamSide === 'away' || projectStore.normalizePlayerLabel(t.playerLabel) === 'Tim Lawan';
         if (isAway) continue;
         const primary = projectStore.normalizePlayerLabel(t.playerLabel);
-        if (primary === 'Tim Lawan') continue;
+        if (!primary || primary === 'Tim Lawan') continue;
 
         const row = ensure(primary);
         row.matchIds.add(m.id);

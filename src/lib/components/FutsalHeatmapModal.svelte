@@ -120,6 +120,8 @@
         const from = projectStore.normalizePlayerLabel(a.playerLabel);
         const to = projectStore.normalizePlayerLabel(b.playerLabel);
         if (
+          from &&
+          to &&
           from !== 'Tim Lawan' &&
           to !== 'Tim Lawan' &&
           from !== to &&

@@ -179,7 +179,7 @@
             : [];
       for (const rawP of allTagPlayers) {
         const norm = normalizePlayerLabel(rawP);
-        if (!list.includes(norm)) {
+        if (norm && !list.includes(norm)) {
           list.push(norm);
         }
       }
@@ -188,11 +188,12 @@
   });
 
   function normalizePlayerLabel(label: string): string {
-    if (!label) return 'Tim Lawan';
-    if (label === 'Opp Tim Lawan' || label.toLowerCase().includes('lawan')) {
+    const raw = (label || '').trim();
+    if (!raw) return '';
+    if (raw === 'Opp Tim Lawan' || raw.toLowerCase().includes('lawan')) {
       return 'Tim Lawan';
     }
-    return label;
+    return raw;
   }
 
   function matchesPlayer(tag: VideoTagEvent, player: string): boolean {
@@ -336,8 +337,9 @@
           ? tag.playersInvolved
           : tag.playerLabel
             ? [tag.playerLabel]
-            : ['Tim Lawan'];
-      return Array.from(new Set(list.map(normalizePlayerLabel)));
+            : [];
+      const cleaned = Array.from(new Set(list.map(normalizePlayerLabel).filter(Boolean)));
+      return cleaned.length > 0 ? cleaned : ['Tanpa Pemain'];
     }
     if (axis.startsWith('group:')) {
       const grp = axis.slice(6);

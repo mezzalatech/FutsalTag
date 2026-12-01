@@ -136,7 +136,10 @@
   }
 
   function getClipDisplayTitle(tag: VideoTagEvent): string {
-    if (/^.+ - .+ \(\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?\)$/.test(tag.title)) {
+    if (
+      /^.+ - .+ \(\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?\)$/.test(tag.title) ||
+      /^.+ \(\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?\)$/.test(tag.title)
+    ) {
       const players = getClipPlayers(tag);
       return players.length > 0 ? `${tag.category} · ${players.join(", ")}` : tag.category;
     }

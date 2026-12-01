@@ -379,8 +379,8 @@
   let newPlayerInput = $state<string>("");
   let boardImportInputEl = $state<HTMLInputElement | undefined>(undefined);
 
-  // Active selected player & Momen/Once live tagging state
-  let activeSelectedPlayer = $state<string>("#9 Pivot");
+  // Active selected player & Momen/Once live tagging state (starts empty until user picks a player)
+  let activeSelectedPlayer = $state<string>("");
   let activeTeamSide = $state<"home" | "away">("home");
   let lastTaggedNotification = $state<string | null>(null);
   let activeContinuousTags = $state<Record<string, ActiveContinuousTag>>({});
@@ -489,14 +489,8 @@
 
   $effect(() => {
     const labels = FUTSAL_ROSTER.map((p) => projectStore.getPlayerDisplayLabel(p));
-    if (labels.length > 0 && !labels.includes(activeSelectedPlayer)) {
-      const firstField =
-        FUTSAL_ROSTER.find((p) => !p.isOpponent && !projectStore.isGoalkeeper(p)) ??
-        FUTSAL_ROSTER.find((p) => !p.isOpponent) ??
-        FUTSAL_ROSTER[0];
-      if (firstField) {
-        activeSelectedPlayer = projectStore.getPlayerDisplayLabel(firstField);
-      }
+    if (activeSelectedPlayer && labels.length > 0 && !labels.includes(activeSelectedPlayer)) {
+      activeSelectedPlayer = "";
     }
   });
 
@@ -882,7 +876,7 @@
           }
           projectStore.updateTag({
             ...t,
-            playerLabel: nextPlayers[0] || normPlayer,
+            playerLabel: nextPlayers[0] || "",
             playersInvolved: nextPlayers,
           });
         }
@@ -2512,7 +2506,7 @@
         endTime: end,
         color: "#64748b",
         playerLabel: activeSelectedPlayer,
-        playersInvolved: [activeSelectedPlayer],
+        playersInvolved: activeSelectedPlayer ? [activeSelectedPlayer] : [],
         teamSide: activeTeamSide,
         pauseDuration: 3.0,
         drawings: [],
@@ -2564,13 +2558,15 @@
 
     const newTag: VideoTagEvent = {
       id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: `${resolvedCategory} - ${activeSelectedPlayer} (${formatTime(start)} - ${formatTime(end)})`,
+      title: activeSelectedPlayer
+        ? `${resolvedCategory} - ${activeSelectedPlayer} (${formatTime(start)} - ${formatTime(end)})`
+        : `${resolvedCategory} (${formatTime(start)} - ${formatTime(end)})`,
       category: resolvedCategory as TagCategory,
       startTime: Number(start.toFixed(2)),
       endTime: Number(end.toFixed(2)),
       color: resolvedColor,
       playerLabel: activeSelectedPlayer,
-      playersInvolved: [activeSelectedPlayer],
+      playersInvolved: activeSelectedPlayer ? [activeSelectedPlayer] : [],
       labels: resolvedBtnId ? buildSeedLabels(resolvedBtnId) : [],
       teamSide: activeTeamSide,
       boardButtonId: resolvedBtnId,
@@ -2632,10 +2628,12 @@
       Math.max(duration, currentTime + 1),
       Math.max(active.startTime + 0.5, currentTime + active.lagSec),
     );
-    const primaryPlayer = active.players[0] || activeSelectedPlayer;
+    const primaryPlayer = active.players[0] || activeSelectedPlayer || "";
     const newTag: VideoTagEvent = {
       id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: `${active.name} - ${primaryPlayer} (${formatTime(active.startTime)} - ${formatTime(endTime)})`,
+      title: primaryPlayer
+        ? `${active.name} - ${primaryPlayer} (${formatTime(active.startTime)} - ${formatTime(endTime)})`
+        : `${active.name} (${formatTime(active.startTime)} - ${formatTime(endTime)})`,
       category: active.name as TagCategory,
       startTime: Number(active.startTime.toFixed(2)),
       endTime: Number(endTime.toFixed(2)),
@@ -2740,7 +2738,7 @@
       endTime: Number(end.toFixed(2)),
       color,
       playerLabel: activeSelectedPlayer,
-      playersInvolved: [activeSelectedPlayer],
+      playersInvolved: activeSelectedPlayer ? [activeSelectedPlayer] : [],
       teamSide: activeTeamSide,
       notes: `Auto-peluit ${Math.round(marker.peakFreqHz)} Hz (${marker.duration.toFixed(2)}s)`,
       pauseDuration: 3.0,
@@ -2805,13 +2803,15 @@
     const seedLabels = buildSeedLabels(btn.id);
     const newTag: VideoTagEvent = {
       id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: `${btn.name} - ${activeSelectedPlayer} (${formatTime(start)} - ${formatTime(end)})`,
+      title: activeSelectedPlayer
+        ? `${btn.name} - ${activeSelectedPlayer} (${formatTime(start)} - ${formatTime(end)})`
+        : `${btn.name} (${formatTime(start)} - ${formatTime(end)})`,
       category: btn.name as TagCategory,
       startTime: Number(start.toFixed(2)),
       endTime: Number(end.toFixed(2)),
       color: btn.color,
       playerLabel: activeSelectedPlayer,
-      playersInvolved: [activeSelectedPlayer],
+      playersInvolved: activeSelectedPlayer ? [activeSelectedPlayer] : [],
       labels: seedLabels,
       teamSide: activeTeamSide,
       isContinuous: false,
@@ -2825,7 +2825,11 @@
     projectStore.addTag(newTag);
     selectedClipId = newTag.id;
     selectedClipIds = [newTag.id];
-    notifyUser(`Klip Ditandai: ${btn.name} [${activeSelectedPlayer}]`);
+    notifyUser(
+      activeSelectedPlayer
+        ? `Klip Ditandai: ${btn.name} [${activeSelectedPlayer}]`
+        : `Klip Ditandai: ${btn.name}`,
+    );
     if (autoDescribeAfterTag) openTagEditor(newTag);
   }
 
@@ -2891,7 +2895,6 @@
   }
 
   function handlePlayerPress(playerLabel: string) {
-    activeSelectedPlayer = playerLabel;
     const rosterLabels = new Set(
       FUTSAL_ROSTER.map((p) => projectStore.getPlayerDisplayLabel(p)),
     );
@@ -2902,11 +2905,10 @@
         : primaryActiveContinuous.players;
       const exists = basePlayers.includes(playerLabel);
       const nextPlayers = exists
-        ? basePlayers.length > 1
-          ? basePlayers.filter((p) => p !== playerLabel)
-          : basePlayers
+        ? basePlayers.filter((p) => p !== playerLabel)
         : [...basePlayers, playerLabel];
 
+      activeSelectedPlayer = nextPlayers.includes(playerLabel) ? playerLabel : (nextPlayers[0] || "");
       activeContinuousTags = {
         ...activeContinuousTags,
         [primaryActiveContinuous.buttonId]: {
@@ -2915,7 +2917,9 @@
         },
       };
       notifyUser(
-        `Pemain [${nextPlayers.join(", ")}] → ${primaryActiveContinuous.name}`,
+        nextPlayers.length > 0
+          ? `Pemain [${nextPlayers.join(", ")}] → ${primaryActiveContinuous.name}`
+          : `Pemain dilepas dari ${primaryActiveContinuous.name}`,
       );
       return;
     }
@@ -2924,33 +2928,44 @@
       const existing =
         targetExistingClip.playersInvolved &&
         targetExistingClip.playersInvolved.length > 0
-          ? targetExistingClip.playersInvolved.map((p) =>
-              projectStore.normalizePlayerLabel(p),
-            )
+          ? targetExistingClip.playersInvolved
+              .map((p) => projectStore.normalizePlayerLabel(p))
+              .filter(Boolean)
           : targetExistingClip.playerLabel
             ? [
                 projectStore.normalizePlayerLabel(
                   targetExistingClip.playerLabel,
                 ),
-              ]
+              ].filter(Boolean)
             : [];
       const baseExisting = existing.every((p) => !rosterLabels.has(p))
         ? []
         : existing;
       const hasPlayer = baseExisting.includes(playerLabel);
       const nextPlayers = hasPlayer
-        ? baseExisting.length > 1
-          ? baseExisting.filter((p) => p !== playerLabel)
-          : baseExisting
+        ? baseExisting.filter((p) => p !== playerLabel)
         : [...baseExisting, playerLabel];
 
+      activeSelectedPlayer = nextPlayers.includes(playerLabel) ? playerLabel : (nextPlayers[0] || "");
       projectStore.updateTag({
         ...targetExistingClip,
-        playerLabel: nextPlayers[0] || playerLabel,
+        playerLabel: nextPlayers[0] || "",
         playersInvolved: nextPlayers,
       });
-      notifyUser(`Pemain [${nextPlayers.join(", ")}] pada klip`);
+      notifyUser(
+        nextPlayers.length > 0
+          ? `Pemain [${nextPlayers.join(", ")}] pada klip`
+          : "Pemain dilepas dari klip",
+      );
+      return;
     }
+
+    activeSelectedPlayer = activeSelectedPlayer === playerLabel ? "" : playerLabel;
+    notifyUser(
+      activeSelectedPlayer
+        ? `Pemain aktif: ${activeSelectedPlayer}`
+        : "Tanpa pemain default aktif",
+    );
   }
 
   function stopAllContinuousTags() {

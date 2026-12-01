@@ -96,6 +96,18 @@ export const DEFAULT_FUTSAL_ROSTER: RosterPlayer[] = [
   { id: 'r-opp', num: 'OPP', name: 'Tim Lawan', role: 'Opponent Action', color: '#ef4444', isOpponent: true },
 ];
 
+export const DEFAULT_PLACEHOLDER_PLAYERS = new Set([
+  '#1 Kiper',
+  '#4 Anchor',
+  '#7 Flank Kiri',
+  '#11 Flank Kanan',
+  '#9 Pivot',
+]);
+
+export function isDefaultPlaceholderPlayer(label: string): boolean {
+  return DEFAULT_PLACEHOLDER_PLAYERS.has(label.trim());
+}
+
 export const DEFAULT_CLUB_LIBRARY: ClubProfile[] = [
   {
     id: 'club-own-1',
@@ -740,6 +752,23 @@ class ProjectStore {
       const outfield = nextRoster.filter((p) => !p.isOpponent && p.id !== gk?.id);
       const s5 = gk ? [gk.id, ...outfield.slice(0, 4).map((p) => p.id)] : outfield.slice(0, 5).map((p) => p.id);
       this.startingLineupIds = s5;
+
+      // Clean stale default placeholders (e.g. "#9 Pivot") from existing tags when switching to a club roster
+      this.tags = this.tags.map((t) => this.normalizeTagPlayers(t, this.roster));
+      const tagMap = new Map(this.tags.map((t) => [t.id, t]));
+      if (this.activeClipForDrawing) {
+        const refreshed = tagMap.get(this.activeClipForDrawing.id);
+        this.activeClipForDrawing = refreshed ?? this.normalizeTagPlayers(this.activeClipForDrawing, this.roster);
+      }
+      for (const pl of this.playlists) {
+        for (const item of pl.items) {
+          const refreshed = tagMap.get(item.tagEventId);
+          if (refreshed) {
+            item.tagEvent = refreshed;
+            item.title = refreshed.title;
+          }
+        }
+      }
     } else if (awayClub) {
       const oppIdx = this.roster.findIndex((p) => p.isOpponent || p.name === 'Tim Lawan');
       if (oppIdx !== -1) {
@@ -932,25 +961,45 @@ class ProjectStore {
     return Boolean(board.locked);
   }
 
-  private normalizeTagPlayers(tag: VideoTagEvent): VideoTagEvent {
-    if (Array.isArray(tag.playersInvolved) && tag.playersInvolved.length > 0) {
-      const normalizedPlayers = Array.from(
-        new Set(tag.playersInvolved.map((p) => this.normalizePlayerLabel(p)).filter(Boolean))
-      );
-      const primary = tag.playerLabel
-        ? this.normalizePlayerLabel(tag.playerLabel)
-        : normalizedPlayers[0];
-      return {
-        ...tag,
-        playerLabel: primary,
-        playersInvolved: normalizedPlayers.length > 0 ? normalizedPlayers : [primary],
-      };
+  private normalizeTagPlayers(tag: VideoTagEvent, activeRoster?: RosterPlayer[]): VideoTagEvent {
+    const rawPlayers =
+      Array.isArray(tag.playersInvolved) && tag.playersInvolved.length > 0
+        ? tag.playersInvolved
+        : tag.playerLabel
+          ? [tag.playerLabel]
+          : [];
+    const normalizedPlayers = Array.from(
+      new Set(rawPlayers.map((p) => this.normalizePlayerLabel(p)).filter(Boolean))
+    );
+
+    const rosterSource = activeRoster ?? this.roster;
+    const rosterLabels = new Set(rosterSource.map((p) => this.getPlayerDisplayLabel(p)));
+    const cleaned = normalizedPlayers.filter(
+      (p) => !(DEFAULT_PLACEHOLDER_PLAYERS.has(p) && !rosterLabels.has(p))
+    );
+
+    const primary = cleaned[0] || '';
+    let nextTitle = tag.title;
+    const autoTitleMatch = tag.title.match(
+      /^(.+?) - (.+?) \((\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?)\)$/
+    );
+    if (autoTitleMatch) {
+      const [, titleCat, titlePlayer, titleRange] = autoTitleMatch;
+      const normTitlePlayer = this.normalizePlayerLabel(titlePlayer);
+      if (
+        normTitlePlayer &&
+        DEFAULT_PLACEHOLDER_PLAYERS.has(normTitlePlayer) &&
+        !rosterLabels.has(normTitlePlayer)
+      ) {
+        nextTitle = primary ? `${titleCat} - ${primary} (${titleRange})` : `${titleCat} (${titleRange})`;
+      }
     }
-    const primary = this.normalizePlayerLabel(tag.playerLabel);
+
     return {
       ...tag,
+      title: nextTitle,
       playerLabel: primary,
-      playersInvolved: [primary],
+      playersInvolved: cleaned,
     };
   }
 
@@ -961,7 +1010,7 @@ class ProjectStore {
 
   normalizePlayerLabel(label?: string): string {
     const raw = (label || '').trim();
-    if (!raw) return 'Tim Lawan';
+    if (!raw) return '';
     if (raw === 'Opp Tim Lawan' || raw.toLowerCase().includes('lawan')) {
       return 'Tim Lawan';
     }
@@ -1329,7 +1378,7 @@ class ProjectStore {
 
   addTag(tag: VideoTagEvent) {
     this.pushTagUndoSnapshot(`Tambah "${tag.category}"`);
-    const normalized = this.normalizeTagPlayers(tag);
+    const normalized = this.normalizeTagPlayers(tag, this.roster);
     this.tags.push(normalized);
     if (this.playlists.length > 0) {
       this.playlists[0].items.push({
@@ -1354,12 +1403,17 @@ class ProjectStore {
 
   updateTag(updated: VideoTagEvent) {
     this.pushTagUndoSnapshot(`Edit "${updated.category}"`);
-    const norm = this.normalizeTagPlayers(updated);
+    const norm = this.normalizeTagPlayers(updated, this.roster);
     const idx = this.tags.findIndex((t) => t.id === norm.id);
     const prev = idx !== -1 ? this.tags[idx] : null;
-    const isAutoTitle = /^.+ - .+ \(\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?\)$/.test(norm.title);
+    const isAutoTitle =
+      /^.+ - .+ \(\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?\)$/.test(norm.title) ||
+      /^.+ \(\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?\)$/.test(norm.title);
     if (isAutoTitle && (!prev || norm.title === prev.title)) {
-      const generated = `${norm.category} - ${norm.playerLabel} (${this.formatClipTitleTime(norm.startTime)} - ${this.formatClipTitleTime(norm.endTime)})`;
+      const timeRange = `${this.formatClipTitleTime(norm.startTime)} - ${this.formatClipTitleTime(norm.endTime)}`;
+      const generated = norm.playerLabel
+        ? `${norm.category} - ${norm.playerLabel} (${timeRange})`
+        : `${norm.category} (${timeRange})`;
       if (generated !== norm.title) {
         norm.title = generated;
       }
@@ -2027,7 +2081,7 @@ class ProjectStore {
           : this.boards[0].id;
       }
       if (Array.isArray(data.tags)) {
-        this.tags = data.tags.map((t: VideoTagEvent) => this.normalizeTagPlayers(t));
+        this.tags = data.tags.map((t: VideoTagEvent) => this.normalizeTagPlayers(t, this.roster));
       }
       if (Array.isArray(data.playlists) && data.playlists.length > 0) {
         this.playlists = data.playlists;
@@ -2920,6 +2974,8 @@ class ProjectStore {
         (typeof data.matchInfo?.title === 'string' && data.matchInfo.title.trim()) ||
         fallbackName.replace(/\.(futsal|json)$/i, '');
 
+      const parsedRoster: RosterPlayer[] = Array.isArray(data.roster) ? data.roster : [];
+
       return {
         id: filePath ? `lib:${this.normalizePathKey(filePath)}` : `lib:${fallbackName}:${title}`,
         title,
@@ -2931,8 +2987,10 @@ class ProjectStore {
         competition: typeof data.matchInfo?.competition === 'string' ? data.matchInfo.competition : undefined,
         matchDate: typeof data.matchInfo?.matchDate === 'string' ? data.matchInfo.matchDate : undefined,
         chromaFloorConfig: data.chromaFloorConfig,
-        tags: data.tags.map((t: VideoTagEvent) => this.normalizeTagPlayers(t)),
-        roster: Array.isArray(data.roster) ? data.roster : [],
+        tags: data.tags.map((t: VideoTagEvent) =>
+          this.normalizeTagPlayers(t, parsedRoster.length > 0 ? parsedRoster : undefined)
+        ),
+        roster: parsedRoster,
       };
     } catch {
       return null;
@@ -3030,7 +3088,7 @@ class ProjectStore {
         : tag.playerLabel
           ? [tag.playerLabel]
           : [];
-    return raw.map((p) => this.normalizePlayerLabel(p));
+    return raw.map((p) => this.normalizePlayerLabel(p)).filter(Boolean);
   }
 
   getFilteredPlaylistClips(): ResolvedPlaylistClip[] {

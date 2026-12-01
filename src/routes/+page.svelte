@@ -534,7 +534,8 @@
           <span>{opt.label}</span>
           {#if opt.id === "tagging" && projectStore.tags.length > 0}
             <span class="tab-counter-badge">{projectStore.tags.length}</span>
-          {:else if projectStore.stage === opt.id}
+          {/if}
+          {#if projectStore.stage === opt.id}
             <Check size={12} />
           {/if}
         </button>
@@ -1296,13 +1297,20 @@
     color: #ffffff;
   }
 
-  .pd-item span,
+  .pd-item > span:not(.tab-counter-badge),
   .pd-rec-title {
     flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .pd-item .tab-counter-badge {
+    flex: 0 0 auto;
+    min-width: 18px;
+    padding: 1px 6px;
+    text-align: center;
   }
 
   .pd-item kbd {

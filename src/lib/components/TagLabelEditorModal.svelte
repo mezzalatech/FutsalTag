@@ -9,7 +9,10 @@
     TagDescriptor,
     Point2D,
   } from "$lib/types";
-  import { projectStore } from "$lib/stores/projectStore.svelte";
+  import {
+    projectStore,
+    isDefaultPlaceholderPlayer,
+  } from "$lib/stores/projectStore.svelte";
   import {
     X,
     Check,
@@ -102,8 +105,8 @@
   let draftStartTime = $state(0);
   let draftEndTime = $state(0);
   let draftColor = $state("#10b981");
-  let draftPlayerLabel = $state<string>("#9 Pivot");
-  let draftPlayersInvolved = $state<string[]>(["#9 Pivot"]);
+  let draftPlayerLabel = $state<string>("");
+  let draftPlayersInvolved = $state<string[]>([]);
   let draftLabels = $state<TagDescriptor[]>([]);
   let draftPassTargetPlayer = $state<string>("");
   let draftOutcomeLabel = $state<TagOutcome>("Gol / Sukses");
@@ -230,6 +233,16 @@
     return rosterList.filter((p) => p.toLowerCase().includes(qNorm));
   });
 
+  const extraPlayers = $derived.by(() => {
+    const sourcePlayers = isBatchMode ? Array.from(batchActivePlayers) : draftPlayersInvolved;
+    return sourcePlayers.filter((p) => p && !rosterList.includes(p));
+  });
+
+  const filteredExtraPlayers = $derived.by(() => {
+    if (!qNorm) return extraPlayers;
+    return extraPlayers.filter((p) => p.toLowerCase().includes(qNorm));
+  });
+
   // Batch summary helpers
   const batchCommonCategories = $derived(
     Array.from(new Set(batchTags.map((t) => t.category))),
@@ -255,11 +268,12 @@
   const batchActivePlayers = $derived(
     new Set(
       batchTags.flatMap((t) =>
-        t.playersInvolved && t.playersInvolved.length > 0
+        (t.playersInvolved && t.playersInvolved.length > 0
           ? t.playersInvolved.map((p) => projectStore.normalizePlayerLabel(p))
           : t.playerLabel
             ? [projectStore.normalizePlayerLabel(t.playerLabel)]
-            : [],
+            : []
+        ).filter(Boolean),
       ),
     ),
   );
@@ -269,14 +283,15 @@
     for (const p of batchActivePlayers) {
       if (
         batchTags.every((t) => {
-          const list =
+          const list = (
             t.playersInvolved && t.playersInvolved.length > 0
               ? t.playersInvolved.map((x) =>
                   projectStore.normalizePlayerLabel(x),
                 )
               : t.playerLabel
                 ? [projectStore.normalizePlayerLabel(t.playerLabel)]
-                : [];
+                : []
+          ).filter(Boolean);
           return list.includes(p);
         })
       ) {
@@ -306,14 +321,16 @@
       src.playersInvolved && src.playersInvolved.length > 0
         ? Array.from(
             new Set(
-              src.playersInvolved.map((p) =>
-                projectStore.normalizePlayerLabel(p),
-              ),
+              src.playersInvolved
+                .map((p) => projectStore.normalizePlayerLabel(p))
+                .filter(Boolean),
             ),
           )
-        : [projectStore.normalizePlayerLabel(src.playerLabel || "#9 Pivot")];
+        : src.playerLabel
+          ? [projectStore.normalizePlayerLabel(src.playerLabel)].filter(Boolean)
+          : [];
     draftPlayersInvolved = initialPlayers;
-    draftPlayerLabel = initialPlayers[0] || "#9 Pivot";
+    draftPlayerLabel = initialPlayers[0] || "";
     draftLabels = src.labels ? src.labels.map((l) => ({ ...l })) : [];
     draftPassTargetPlayer = src.passTargetPlayer || "";
     draftOutcomeLabel = src.outcomeLabel || "Gol / Sukses";
@@ -397,7 +414,7 @@
       startTime: Number(draftStartTime.toFixed(2)),
       endTime: Number(draftEndTime.toFixed(2)),
       color: draftColor,
-      playerLabel: draftPlayersInvolved[0] || draftPlayerLabel,
+      playerLabel: draftPlayersInvolved[0] || "",
       playersInvolved: [...draftPlayersInvolved],
       labels: draftLabels.map((l) => ({ ...l })),
       passTargetPlayer: draftPassTargetPlayer || undefined,
@@ -453,7 +470,9 @@
     if (!draftTitle || draftTitle.startsWith(oldCat)) {
       draftTitle = oldCat && draftTitle.startsWith(oldCat)
         ? item.label + draftTitle.slice(oldCat.length)
-        : `${item.label} - ${draftPlayerLabel} (${fmtTime(draftStartTime)} - ${fmtTime(draftEndTime)})`;
+        : draftPlayerLabel
+          ? `${item.label} - ${draftPlayerLabel} (${fmtTime(draftStartTime)} - ${fmtTime(draftEndTime)})`
+          : `${item.label} (${fmtTime(draftStartTime)} - ${fmtTime(draftEndTime)})`;
     }
     commitLive();
   }
@@ -505,13 +524,25 @@
       return;
     }
     if (draftPlayersInvolved.includes(player)) {
-      if (draftPlayersInvolved.length > 1) {
-        draftPlayersInvolved = draftPlayersInvolved.filter((p) => p !== player);
-      }
+      draftPlayersInvolved = draftPlayersInvolved.filter((p) => p !== player);
     } else {
-      draftPlayersInvolved = [...draftPlayersInvolved, player];
+      const cleaned = draftPlayersInvolved.filter(
+        (p) => !(isDefaultPlaceholderPlayer(p) && !rosterList.includes(p)),
+      );
+      draftPlayersInvolved = [...cleaned, player];
     }
-    draftPlayerLabel = draftPlayersInvolved[0] || player;
+    draftPlayerLabel = draftPlayersInvolved[0] || "";
+    if (draftPassTargetPlayer && draftPassTargetPlayer === draftPlayerLabel) {
+      draftPassTargetPlayer = "";
+    }
+    const autoMatch = draftTitle.match(
+      /^(.+?)(?: - .+)? \((\d+:\d+(?:\.\d+)? - \d+:\d+(?:\.\d+)?)\)$/,
+    );
+    if (autoMatch) {
+      draftTitle = draftPlayerLabel
+        ? `${draftCategory} - ${draftPlayerLabel} (${autoMatch[2]})`
+        : `${draftCategory} (${autoMatch[2]})`;
+    }
     commitLive();
   }
 
@@ -871,14 +902,12 @@
               class:primary={isPrimary}
               onclick={() => toggleDraftPlayer(p)}
               title={isPrimary
-                ? "Pemain Utama (klik untuk lepas jika ada pemain lain)"
+                ? "Pemain Utama (klik untuk lepas dari klip)"
                 : "Klik untuk lepas dari klip"}
             >
               {#if isPrimary}<Star size={10} class="text-amber-300" />{/if}
               <span>{p}</span>
-              {#if draftPlayersInvolved.length > 1}
-                <X size={10} />
-              {/if}
+              <X size={10} />
             </button>
           {/each}
 
@@ -1137,7 +1166,26 @@
               </div>
             {/each}
 
-            {#if filteredRosterList.length === 0}
+            {#each filteredExtraPlayers as player (player)}
+              {@const isSelected = isBatchMode
+                ? batchActivePlayers.has(player)
+                : draftPlayersInvolved.includes(player)}
+              <div class="col-row player-row" class:active={isSelected}>
+                <button
+                  type="button"
+                  class="player-main-btn"
+                  onclick={() => toggleDraftPlayer(player)}
+                >
+                  <span class="row-check sky" class:checked={isSelected}>
+                    {#if isSelected}<Check size={10} />{/if}
+                  </span>
+                  <span class="row-label">{player}</span>
+                  <span class="row-group-tag">tidak di skuad</span>
+                </button>
+              </div>
+            {/each}
+
+            {#if filteredRosterList.length + filteredExtraPlayers.length === 0}
               <div class="col-empty">
                 Klik "+ Pemain" di bawah untuk menambah "{omniQuery}"
               </div>

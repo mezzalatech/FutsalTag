@@ -162,85 +162,78 @@ jobs:
             Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption) Build $((Get-CimInstance Win32_OperatingSystem).BuildNumber)"
             rustc --version
             $exePath = ($testExes | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-            Write-Host "Inspecting PE imports for: $exePath"
+            Write-Host "Direct run --list on: $exePath"
+            & $exePath --list
+            Write-Host ("Direct run exit code: {0} (0x{0:X8})" -f $LASTEXITCODE)
+            $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cdb) {
+              Write-Host "Running cdb loader trace..."
+              & $cdb.FullName -g -G -o -c "!gflag +sls; g; !gle; q" $exePath --list | Select-Object -Last 80
+            }
             $pyScript = @'
-          import ctypes, pathlib, struct, sys
+          import ctypes, ctypes.wintypes as w, pathlib, struct, sys
 
           exe = pathlib.Path(sys.argv[1])
           k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-          k32.LoadLibraryExW.restype = ctypes.c_void_p
-          k32.GetProcAddress.restype = ctypes.c_void_p
-          k32.SetDllDirectoryW(ctypes.c_wchar_p(str(exe.parent)))
 
-          def read_imports(path):
-              data = path.read_bytes()
-              pe = struct.unpack_from('<I', data, 0x3C)[0]
-              nsec = struct.unpack_from('<H', data, pe + 6)[0]
-              optsz = struct.unpack_from('<H', data, pe + 20)[0]
-              opt = pe + 24
-              imp_rva, _ = struct.unpack_from('<II', data, opt + 120)
-              if imp_rva == 0:
-                  return []
-              sec_off = opt + optsz
-              secs = [struct.unpack_from('<IIII', data, sec_off + i * 40 + 8) for i in range(nsec)]
-              def r2o(rva):
-                  for vs, va, rs, rp in secs:
-                      if va <= rva < va + max(vs, rs):
-                          return rp + (rva - va)
-                  return None
-              def cstr(o):
-                  return data[o:data.index(b'\x00', o)].decode('ascii', errors='replace')
-              out = []
-              off = r2o(imp_rva)
-              while True:
-                  oft, _, _, nrva, ft = struct.unpack_from('<IIIII', data, off)
-                  if oft == 0 and nrva == 0 and ft == 0:
-                      break
-                  dll = cstr(r2o(nrva))
-                  toff = r2o(oft or ft)
-                  funcs = []
-                  while True:
-                      val = struct.unpack_from('<Q', data, toff)[0]
-                      if val == 0:
-                          break
-                      if val & (1 << 63):
-                          funcs.append((True, val & 0xFFFF))
-                      else:
-                          funcs.append((False, cstr(r2o(val & 0x7FFFFFFF) + 2)))
-                      toff += 8
-                  out.append((dll, funcs))
-                  off += 20
-              return out
+          class SECURITY_ATTRIBUTES(ctypes.Structure):
+              _fields_ = [('nLength', w.DWORD), ('lpSecurityDescriptor', w.LPVOID), ('bInheritHandle', w.BOOL)]
+          class STARTUPINFOW(ctypes.Structure):
+              _fields_ = [
+                  ('cb', w.DWORD), ('lpReserved', w.LPWSTR), ('lpDesktop', w.LPWSTR), ('lpTitle', w.LPWSTR),
+                  ('dwX', w.DWORD), ('dwY', w.DWORD), ('dwXSize', w.DWORD), ('dwYSize', w.DWORD),
+                  ('dwXCountChars', w.DWORD), ('dwYCountChars', w.DWORD), ('dwFillAttribute', w.DWORD),
+                  ('dwFlags', w.DWORD), ('wShowWindow', w.WORD), ('cbReserved2', w.WORD),
+                  ('lpReserved2', ctypes.POINTER(w.BYTE)), ('hStdInput', w.HANDLE), ('hStdOutput', w.HANDLE), ('hStdError', w.HANDLE)
+              ]
+          class PROCESS_INFORMATION(ctypes.Structure):
+              _fields_ = [('hProcess', w.HANDLE), ('hThread', w.HANDLE), ('dwProcessId', w.DWORD), ('dwThreadId', w.DWORD)]
+          class LOAD_DLL_DEBUG_INFO(ctypes.Structure):
+              _fields_ = [('hFile', w.HANDLE), ('lpBaseOfDll', w.LPVOID), ('dwDebugInfoFileOffset', w.DWORD),
+                          ('nDebugInfoSize', w.DWORD), ('lpImageName', w.LPVOID), ('fUnicode', w.WORD)]
+          class EXCEPTION_RECORD(ctypes.Structure):
+              _fields_ = [('ExceptionCode', w.DWORD), ('ExceptionFlags', w.DWORD), ('ExceptionRecord', w.LPVOID),
+                          ('ExceptionAddress', w.LPVOID), ('NumberParameters', w.DWORD), ('ExceptionInformation', ctypes.c_size_t * 15)]
+          class EXCEPTION_DEBUG_INFO(ctypes.Structure):
+              _fields_ = [('ExceptionRecord', EXCEPTION_RECORD), ('dwFirstChance', w.DWORD)]
+          class EXIT_PROCESS_DEBUG_INFO(ctypes.Structure):
+              _fields_ = [('dwExitCode', w.DWORD)]
+          class DEBUG_EVENT_U(ctypes.Union):
+              _fields_ = [('Exception', EXCEPTION_DEBUG_INFO), ('LoadDll', LOAD_DLL_DEBUG_INFO), ('ExitProcess', EXIT_PROCESS_DEBUG_INFO), ('_pad', ctypes.c_byte * 160)]
+          class DEBUG_EVENT(ctypes.Structure):
+              _fields_ = [('dwDebugEventCode', w.DWORD), ('dwProcessId', w.DWORD), ('dwThreadId', w.DWORD), ('u', DEBUG_EVENT_U)]
 
-          visited = set()
-          queue = [exe]
-          while queue:
-              cur = queue.pop(0)
-              if str(cur).lower() in visited or not cur.exists():
-                  continue
-              visited.add(str(cur).lower())
-              for dll, funcs in read_imports(cur):
-                  h = k32.LoadLibraryExW(ctypes.c_wchar_p(dll), None, 0)
-                  if not h:
-                      err = ctypes.get_last_error()
-                      print(f"MISSING_DLL: {cur.name} -> {dll} (winerr={err})")
-                      continue
+          si = STARTUPINFOW()
+          si.cb = ctypes.sizeof(si)
+          pi = PROCESS_INFORMATION()
+          if not k32.CreateProcessW(str(exe), f'"{exe}" --list', None, None, False, 0x2, None, str(exe.parent), ctypes.byref(si), ctypes.byref(pi)):
+              print("CreateProcessW failed:", ctypes.get_last_error())
+              sys.exit(0)
+
+          k32.GetFinalPathNameByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+          evt = DEBUG_EVENT()
+          while k32.WaitForDebugEvent(ctypes.byref(evt), 10000):
+              code = evt.dwDebugEventCode
+              cont = 0x00010002
+              if code == 6:
+                  hf = evt.u.LoadDll.hFile
                   buf = ctypes.create_unicode_buffer(520)
-                  k32.GetModuleFileNameW(ctypes.c_void_p(h), buf, 520)
-                  resolved = buf.value
-                  if cur == exe:
-                      print(f"EXE_IMPORT: {dll} [{resolved}]")
-                  missing = []
-                  for is_ord, sym in funcs:
-                      sym_arg = ctypes.c_void_p(sym) if is_ord else ctypes.c_char_p(sym.encode('ascii'))
-                      if not k32.GetProcAddress(ctypes.c_void_p(h), sym_arg):
-                          missing.append(f"#{sym}" if is_ord else sym)
-                  if missing:
-                      print(f"MISSING_ENTRYPOINT: {cur.name} -> {dll} [{resolved}] missing={missing[:10]}")
-                  if not resolved.lower().startswith(r"c:\windows"):
-                      queue.append(pathlib.Path(resolved))
+                  n = k32.GetFinalPathNameByHandleW(hf, buf, 520, 0) if hf else 0
+                  print("DBG_DLL:", buf.value if n else f"<base={evt.u.LoadDll.lpBaseOfDll}>", flush=True)
+                  if hf:
+                      k32.CloseHandle(hf)
+              elif code == 1:
+                  er = evt.u.Exception.ExceptionRecord
+                  print(f"DBG_EXC: 0x{er.ExceptionCode:08X} first_chance={evt.u.Exception.dwFirstChance} addr={er.ExceptionAddress}", flush=True)
+                  if er.ExceptionCode not in (0x80000003, 0x4000001F):
+                      cont = 0x80010001
+              elif code == 5:
+                  print(f"DBG_EXIT: 0x{evt.u.ExitProcess.dwExitCode:08X}", flush=True)
+                  k32.ContinueDebugEvent(evt.dwProcessId, evt.dwThreadId, cont)
+                  break
+              k32.ContinueDebugEvent(evt.dwProcessId, evt.dwThreadId, cont)
           '@
-            $pyScript | python - $exePath
+            $pyScript | python -u - $exePath
             exit $testCode
           }
 

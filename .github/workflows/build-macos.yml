@@ -142,7 +142,8 @@ jobs:
           $dlls = Get-ChildItem -Path "src-tauri\target\debug" -Filter "*.dll" -Recurse -ErrorAction SilentlyContinue |
             Where-Object {
               $_.FullName -notmatch '\\(x86|arm64|resources)\\' -and
-              $_.Name -notmatch '(_macros|_derive|tauri_app_lib|^proc_macro|serde_repr|serde_derive|thiserror_impl|futures_macro|windows_implement|windows_interface|displaydoc|rustversion)'
+              $_.Name -notmatch '-[0-9a-f]{16}\.dll$' -and
+              $_.Name -ne 'tauri_app_lib.dll'
             } |
             Sort-Object { $_.FullName.Length } |
             Group-Object Name |
@@ -163,16 +164,13 @@ jobs:
             $exePath = ($testExes | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
             Write-Host "Inspecting PE imports for: $exePath"
             $pyScript = @'
-          import ctypes, os, pathlib, struct, sys
+          import ctypes, pathlib, struct, sys
 
           exe = pathlib.Path(sys.argv[1])
           k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-          k32.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
           k32.LoadLibraryExW.restype = ctypes.c_void_p
-          k32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
           k32.GetProcAddress.restype = ctypes.c_void_p
-          k32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
-          k32.SetDllDirectoryW(str(exe.parent))
+          k32.SetDllDirectoryW(ctypes.c_wchar_p(str(exe.parent)))
 
           def read_imports(path):
               data = path.read_bytes()
@@ -222,18 +220,19 @@ jobs:
                   continue
               visited.add(str(cur).lower())
               for dll, funcs in read_imports(cur):
-                  h = k32.LoadLibraryExW(dll, None, 0)
+                  h = k32.LoadLibraryExW(ctypes.c_wchar_p(dll), None, 0)
                   if not h:
                       err = ctypes.get_last_error()
                       print(f"MISSING_DLL: {cur.name} -> {dll} (winerr={err})")
                       continue
                   buf = ctypes.create_unicode_buffer(520)
-                  k32.GetModuleFileNameW(h, buf, 520)
+                  k32.GetModuleFileNameW(ctypes.c_void_p(h), buf, 520)
                   resolved = buf.value
+                  print(f"LOADED: {cur.name} -> {dll} [{resolved}]")
                   missing = []
                   for is_ord, sym in funcs:
-                      arg = ctypes.c_void_p(sym) if is_ord else sym.encode('ascii')
-                      if not k32.GetProcAddress(h, arg):
+                      sym_arg = ctypes.c_void_p(sym) if is_ord else ctypes.c_char_p(sym.encode('ascii'))
+                      if not k32.GetProcAddress(ctypes.c_void_p(h), sym_arg):
                           missing.append(f"#{sym}" if is_ord else sym)
                   if missing:
                       print(f"MISSING_ENTRYPOINT: {cur.name} -> {dll} [{resolved}] missing={missing[:10]}")

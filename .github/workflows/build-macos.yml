@@ -137,6 +137,20 @@ jobs:
         shell: pwsh
         run: |
           bun run check
+          cargo test --manifest-path src-tauri/Cargo.toml --no-run
+          $dlls = Get-ChildItem -Path "src-tauri\target\debug" -Filter "*.dll" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\(x86|arm64)\\' } |
+            Sort-Object { $_.FullName.Length } |
+            Group-Object Name |
+            ForEach-Object { $_.Group[0] }
+          $testExeDirs = Get-ChildItem -Path "src-tauri\target\debug" -Filter "tauri_app_lib-*.exe" -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty DirectoryName -Unique
+          foreach ($dir in $testExeDirs) {
+            foreach ($dll in $dlls) {
+              Copy-Item $dll.FullName -Destination $dir -Force
+              Write-Host "Staged $($dll.Name) -> $dir"
+            }
+          }
           cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build ARF FutsalTag Windows Installer & Updater Bundle

@@ -100,7 +100,7 @@ jobs:
 
   build-windows:
     name: Build Windows Installer (EXE & MSI)
-    runs-on: windows-latest
+    runs-on: windows-2022
 
     steps:
       - name: Checkout repository
@@ -228,7 +228,8 @@ jobs:
                   buf = ctypes.create_unicode_buffer(520)
                   k32.GetModuleFileNameW(ctypes.c_void_p(h), buf, 520)
                   resolved = buf.value
-                  print(f"LOADED: {cur.name} -> {dll} [{resolved}]")
+                  if cur == exe:
+                      print(f"EXE_IMPORT: {dll} [{resolved}]")
                   missing = []
                   for is_ord, sym in funcs:
                       sym_arg = ctypes.c_void_p(sym) if is_ord else ctypes.c_char_p(sym.encode('ascii'))

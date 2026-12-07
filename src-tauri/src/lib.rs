@@ -321,6 +321,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            ffmpeg::set_progress_app_handle(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.center();
                 let _ = window.show();
@@ -375,6 +376,8 @@ pub fn run() {
             ffmpeg::cleanup_temp_dir,
             ffmpeg::export_whatsapp_clip_ffmpeg,
             ffmpeg::export_formatted_clip_ffmpeg,
+            ffmpeg::reset_ffmpeg_cancel_flag,
+            ffmpeg::cancel_active_ffmpeg_export,
             ai_tracker::check_ai_model_status,
             ai_tracker::detect_players_in_frame_onnx,
             ai_tracker::detect_player_boxes_range_onnx,

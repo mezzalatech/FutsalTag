@@ -1,11 +1,13 @@
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::Emitter;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VideoInfo {
@@ -92,7 +94,7 @@ fn render_freeze_segment_ffmpeg(
     camera_zoom: Option<[f64; 3]>,
     out_file_path: &str,
 ) -> Result<(), String> {
-    let (vcodec, vflags) = detect_video_encoder();
+    let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
     let zoom_vf = build_camera_zoom_vf(out_w, out_h, camera_zoom);
     let (fit_w, fit_h, off_x, off_y) = fit_dimensions_in_box(src_w, src_h, out_w, out_h);
 
@@ -302,6 +304,14 @@ pub fn detect_video_encoder() -> (&'static str, Vec<&'static str>) {
         .clone()
 }
 
+fn encoder_flags_for_dimensions(out_w: u32, out_h: u32) -> (&'static str, Vec<&'static str>) {
+    let (vcodec, vflags) = detect_video_encoder();
+    if vcodec == "h264_videotoolbox" && out_w.max(out_h) >= 3000 {
+        return (vcodec, vec!["-b:v", "18000k", "-allow_sw", "1"]);
+    }
+    (vcodec, vflags)
+}
+
 fn test_encoder(ffmpeg: &str, codec: &str) -> bool {
     silent_command(ffmpeg)
         .args([
@@ -334,18 +344,135 @@ fn ensure_parent_dir(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+static EXPORT_CANCELLED: AtomicBool = AtomicBool::new(false);
+static PROGRESS_APP_HANDLE: OnceLock<Mutex<Option<tauri::AppHandle>>> = OnceLock::new();
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FfmpegProgressPayload {
+    pub out_time_sec: f64,
+}
+
+pub fn set_progress_app_handle(app: tauri::AppHandle) {
+    let lock = PROGRESS_APP_HANDLE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(app);
+    }
+}
+
+fn is_export_cancelled() -> bool {
+    EXPORT_CANCELLED.load(Ordering::SeqCst)
+}
+
+fn emit_ffmpeg_progress(out_time_sec: f64) {
+    let Some(lock) = PROGRESS_APP_HANDLE.get() else {
+        return;
+    };
+    if let Ok(guard) = lock.lock() {
+        if let Some(ref app) = *guard {
+            let _ = app.emit(
+                "ffmpeg-render-progress",
+                FfmpegProgressPayload { out_time_sec },
+            );
+        }
+    }
+}
+
+#[tauri::command]
+pub fn reset_ffmpeg_cancel_flag() {
+    EXPORT_CANCELLED.store(false, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub fn cancel_active_ffmpeg_export() {
+    EXPORT_CANCELLED.store(true, Ordering::SeqCst);
+}
+
 pub fn run_ffmpeg(args: &[String]) -> Result<(), String> {
+    run_ffmpeg_with_cancel(args, &EXPORT_CANCELLED)
+}
+
+fn run_ffmpeg_with_cancel(args: &[String], cancel_flag: &AtomicBool) -> Result<(), String> {
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+    }
+
     let ffmpeg = resolve_bin("ffmpeg");
-    let out = silent_command(&ffmpeg)
-        .args(args)
-        .output()
+    let mut full_args = Vec::with_capacity(args.len() + 3);
+    full_args.push("-progress".to_string());
+    full_args.push("pipe:1".to_string());
+    full_args.push("-nostats".to_string());
+    full_args.extend(args.iter().cloned());
+
+    let mut child = silent_command(&ffmpeg)
+        .args(&full_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Gagal menjalankan FFmpeg ({}): {}", ffmpeg, e))?;
 
-    if out.status.success() {
+    let stdout_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(out);
+            let mut last_emit = Instant::now() - Duration::from_millis(250);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(val_str) = line.strip_prefix("out_time_us=") {
+                    if let Ok(us) = val_str.trim().parse::<i64>() {
+                        if us >= 0 && last_emit.elapsed() >= Duration::from_millis(180) {
+                            emit_ffmpeg_progress(us as f64 / 1_000_000.0);
+                            last_emit = Instant::now();
+                        }
+                    }
+                } else if line.trim() == "progress=end" {
+                    emit_ffmpeg_progress(-1.0);
+                }
+            }
+        })
+    });
+
+    let stderr_handle = child.stderr.take().map(|err| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let mut reader = BufReader::new(err);
+            let _ = reader.read_to_string(&mut buf);
+            buf
+        })
+    });
+
+    let status = loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stdout_handle {
+                let _ = h.join();
+            }
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+        }
+
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(Duration::from_millis(75)),
+            Err(e) => return Err(format!("Gagal memantau proses FFmpeg: {}", e)),
+        }
+    };
+
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    let stderr_txt = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+    }
+
+    if status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(8).collect();
+        let tail: Vec<&str> = stderr_txt.lines().rev().take(8).collect();
         let summary = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
         Err(format!("FFmpeg gagal: {}", summary))
     }
@@ -591,7 +718,7 @@ fn build_norm_segment_args_with_speed(
     has_audio: bool,
     rate: f64,
 ) -> Vec<String> {
-    let (vcodec, vflags) = detect_video_encoder();
+    let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
     let speed = rate.clamp(0.25, 4.0);
     let has_speed_change = (speed - 1.0).abs() > 0.02;
     let pts_prefix = if has_speed_change {
@@ -703,21 +830,26 @@ fn render_partitioned_moving_slices(
     Ok(())
 }
 
-/// Apply club logo watermark overlay to `video_path` in-place via a temporary file swap.
-fn apply_watermark_overlay_ffmpeg(
-    video_path: &str,
+struct PreparedWatermark {
+    png_path: PathBuf,
+    wm_w: u32,
+    opacity: f64,
+    pos_expr: String,
+}
+
+fn prepare_watermark(
     watermark: Option<&WatermarkSpec>,
-) -> Result<(), String> {
+    video_w: u32,
+) -> Result<Option<PreparedWatermark>, String> {
     let Some(wm) = watermark else {
-        return Ok(());
+        return Ok(None);
     };
     if wm.image_base64.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
-    let wm_png = decode_base64_to_temp(&wm.image_base64, "futsaltag_wm", "png")?;
-    let info = probe_video_info(video_path)?;
-    let vw = info.width.max(320);
+    let png_path = decode_base64_to_temp(&wm.image_base64, "futsaltag_wm", "png")?;
+    let vw = video_w.max(320);
     let ratio = wm.scale_ratio.clamp(0.04, 0.25);
     let wm_w = ((((vw as f64 * ratio).round() as u32) / 2) * 2).clamp(48, (vw / 2).max(48));
     let pad = ((vw as f64 * 0.025).round() as u32).max(14);
@@ -728,27 +860,54 @@ fn apply_watermark_overlay_ffmpeg(
         "bottom-right" => format!("W-w-{}:H-h-{}", pad, pad),
         _ => format!("W-w-{}:{}", pad, pad),
     };
+    Ok(Some(PreparedWatermark {
+        png_path,
+        wm_w,
+        opacity,
+        pos_expr,
+    }))
+}
+
+fn build_watermark_overlay_stage(
+    base_label: &str,
+    wm_input_idx: usize,
+    pw: &PreparedWatermark,
+) -> String {
+    format!(
+        "[{idx}:v]format=rgba,scale={wm_w}:-1:flags=lanczos,colorchannelmixer=aa={op:.2}[wm];{base}[wm]overlay={pos}:format=auto,format=yuv420p[vout]",
+        idx = wm_input_idx,
+        wm_w = pw.wm_w,
+        op = pw.opacity,
+        base = base_label,
+        pos = pw.pos_expr
+    )
+}
+
+/// Apply club logo watermark overlay to `video_path` in-place via a temporary file swap.
+fn apply_watermark_overlay_ffmpeg(
+    video_path: &str,
+    watermark: Option<&WatermarkSpec>,
+) -> Result<(), String> {
+    let info = probe_video_info(video_path)?;
+    let Some(pw) = prepare_watermark(watermark, info.width)? else {
+        return Ok(());
+    };
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
     let wm_out = std::env::temp_dir().join(format!("futsaltag_wm_out_{}.mp4", now));
-    let mut cleanup = TempCleanup(vec![wm_png.clone(), wm_out.clone()]);
+    let mut cleanup = TempCleanup(vec![pw.png_path.clone(), wm_out.clone()]);
 
-    let fc = format!(
-        "[1:v]format=rgba,scale={wm_w}:-1:flags=lanczos,colorchannelmixer=aa={op:.2}[wm];[0:v][wm]overlay={pos}:format=auto,format=yuv420p[vout]",
-        wm_w = wm_w,
-        op = opacity,
-        pos = pos_expr
-    );
-    let (vcodec, vflags) = detect_video_encoder();
+    let fc = build_watermark_overlay_stage("[0:v]", 1, &pw);
+    let (vcodec, vflags) = encoder_flags_for_dimensions(info.width, info.height);
     let mut args = vec![
         "-y".into(),
         "-i".into(),
         video_path.to_string(),
         "-i".into(),
-        wm_png.to_string_lossy().to_string(),
+        pw.png_path.to_string_lossy().to_string(),
         "-filter_complex".into(),
         fc,
         "-map".into(),
@@ -776,8 +935,7 @@ fn apply_watermark_overlay_ffmpeg(
     Ok(())
 }
 
-#[tauri::command]
-pub fn render_video_clip_ffmpeg(
+pub fn render_video_clip_ffmpeg_sync(
     input_path: String,
     output_path: String,
     start_sec: f64,
@@ -816,6 +974,9 @@ pub fn render_video_clip_ffmpeg(
         if run_ffmpeg(&copy_args).is_ok() {
             return Ok(output_path);
         }
+        if is_export_cancelled() {
+            return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+        }
     }
 
     let info = probe_video_info(&input_path)?;
@@ -826,6 +987,68 @@ pub fn render_video_clip_ffmpeg(
             (info.height / 2 * 2).max(240),
         ),
     };
+    if let Some(pw) = prepare_watermark(watermark.as_ref(), out_w)? {
+        let _wm_cleanup = TempCleanup(vec![pw.png_path.clone()]);
+        let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
+        let wm_idx = if info.has_audio { 1 } else { 2 };
+        let base_chain = format!(
+            "[0:v]setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[vbase]",
+            w = out_w,
+            h = out_h
+        );
+        let fc = format!("{};{}", base_chain, build_watermark_overlay_stage("[vbase]", wm_idx, &pw));
+        let audio_in = if info.has_audio { "0:a:0" } else { "1:a:0" };
+
+        let mut args = vec![
+            "-y".into(),
+            "-accurate_seek".into(),
+            "-ss".into(),
+            format!("{:.3}", start_sec.max(0.0)),
+            "-i".into(),
+            input_path.clone(),
+        ];
+        if !info.has_audio {
+            args.extend([
+                "-f".into(),
+                "lavfi".into(),
+                "-i".into(),
+                "anullsrc=channel_layout=stereo:sample_rate=44100".into(),
+            ]);
+        }
+        args.extend([
+            "-i".into(),
+            pw.png_path.to_string_lossy().to_string(),
+            "-t".into(),
+            format!("{:.3}", dur),
+            "-filter_complex".into(),
+            fc,
+            "-map".into(),
+            "[vout]".into(),
+            "-map".into(),
+            audio_in.into(),
+            "-c:v".into(),
+            vcodec.into(),
+        ]);
+        for f in vflags {
+            args.push(f.into());
+        }
+        args.extend([
+            "-c:a".into(),
+            "aac".into(),
+            "-ar".into(),
+            "44100".into(),
+            "-ac".into(),
+            "2".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            output_path.clone(),
+        ]);
+        run_ffmpeg(&args)?;
+        return Ok(output_path);
+    }
+
     let args = build_norm_segment_args(
         &input_path,
         &output_path,
@@ -836,12 +1059,35 @@ pub fn render_video_clip_ffmpeg(
         info.has_audio,
     );
     run_ffmpeg(&args)?;
-    apply_watermark_overlay_ffmpeg(&output_path, watermark.as_ref())?;
     Ok(output_path)
 }
 
 #[tauri::command]
-pub fn render_still_slide_ffmpeg(
+pub async fn render_video_clip_ffmpeg(
+    input_path: String,
+    output_path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    fast_copy: Option<bool>,
+    target_height: Option<u32>,
+    watermark: Option<WatermarkSpec>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        render_video_clip_ffmpeg_sync(
+            input_path,
+            output_path,
+            start_sec,
+            duration_sec,
+            fast_copy,
+            target_height,
+            watermark,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task render gagal: {}", e))?
+}
+
+pub fn render_still_slide_ffmpeg_sync(
     image_base64: String,
     output_path: String,
     duration_sec: f64,
@@ -863,7 +1109,7 @@ pub fn render_still_slide_ffmpeg(
         (base_w, base_h)
     };
     let dur = duration_sec.clamp(0.5, 30.0);
-    let (vcodec, vflags) = detect_video_encoder();
+    let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
     let vf = format!(
         "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
         out_w, out_h, out_w, out_h
@@ -904,6 +1150,27 @@ pub fn render_still_slide_ffmpeg(
 
     run_ffmpeg(&args)?;
     Ok(output_path)
+}
+
+#[tauri::command]
+pub async fn render_still_slide_ffmpeg(
+    image_base64: String,
+    output_path: String,
+    duration_sec: f64,
+    target_height: Option<u32>,
+    vertical_9x16: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        render_still_slide_ffmpeg_sync(
+            image_base64,
+            output_path,
+            duration_sec,
+            target_height,
+            vertical_9x16,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task render slide gagal: {}", e))?
 }
 
 pub fn render_frames_mp4_ffmpeg_sync(
@@ -998,8 +1265,7 @@ pub async fn render_frames_mp4_ffmpeg(
     .map_err(|e| format!("Render animasi MP4 gagal: {}", e))?
 }
 
-#[tauri::command]
-pub fn concat_playlist_ffmpeg(
+pub fn concat_playlist_ffmpeg_sync(
     clip_paths: Vec<String>,
     output_path: String,
     cleanup_inputs: Option<bool>,
@@ -1048,6 +1314,9 @@ pub fn concat_playlist_ffmpeg(
     ];
 
     if run_ffmpeg(&copy_args).is_err() {
+        if is_export_cancelled() {
+            return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+        }
         let (vcodec, vflags) = detect_video_encoder();
         let mut re_args = vec![
             "-y".into(),
@@ -1083,7 +1352,19 @@ pub fn concat_playlist_ffmpeg(
 }
 
 #[tauri::command]
-pub fn merge_source_videos_ffmpeg(
+pub async fn concat_playlist_ffmpeg(
+    clip_paths: Vec<String>,
+    output_path: String,
+    cleanup_inputs: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        concat_playlist_ffmpeg_sync(clip_paths, output_path, cleanup_inputs)
+    })
+    .await
+    .map_err(|e| format!("Task penggabungan gagal: {}", e))?
+}
+
+pub fn merge_source_videos_ffmpeg_sync(
     input_paths: Vec<String>,
     output_path: String,
 ) -> Result<String, String> {
@@ -1141,6 +1422,9 @@ pub fn merge_source_videos_ffmpeg(
     if run_ffmpeg(&copy_args).is_ok() {
         return Ok(output_path);
     }
+    if is_export_cancelled() {
+        return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+    }
 
     // Fallback: normalize heterogeneous sources to first file's even resolution + 44.1kHz stereo AAC
     let base_info = probe_video_info(&input_paths[0])?;
@@ -1166,11 +1450,22 @@ pub fn merge_source_videos_ffmpeg(
         norm_parts.push(part_str);
     }
 
-    concat_playlist_ffmpeg(norm_parts, output_path, Some(false))
+    concat_playlist_ffmpeg_sync(norm_parts, output_path, Some(false))
 }
 
 #[tauri::command]
-pub fn burn_telestration_clip_ffmpeg(
+pub async fn merge_source_videos_ffmpeg(
+    input_paths: Vec<String>,
+    output_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        merge_source_videos_ffmpeg_sync(input_paths, output_path)
+    })
+    .await
+    .map_err(|e| format!("Task penggabungan video sumber gagal: {}", e))?
+}
+
+pub fn burn_telestration_clip_ffmpeg_sync(
     input_path: String,
     output_path: String,
     start_sec: f64,
@@ -1313,7 +1608,7 @@ pub fn burn_telestration_clip_ffmpeg(
         fs::copy(&parts_to_concat[0], &base_out)
             .map_err(|e| format!("Gagal menyalin hasil segmen video: {}", e))?;
     } else {
-        concat_playlist_ffmpeg(parts_to_concat, base_out.clone(), Some(false))?;
+        concat_playlist_ffmpeg_sync(parts_to_concat, base_out.clone(), Some(false))?;
     }
 
     if let Some(ref vp) = voiceover_path {
@@ -1349,7 +1644,45 @@ pub fn burn_telestration_clip_ffmpeg(
 }
 
 #[tauri::command]
-pub fn export_whatsapp_clip_ffmpeg(
+pub async fn burn_telestration_clip_ffmpeg(
+    input_path: String,
+    output_path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    freeze_sec: f64,
+    pause_duration: f64,
+    overlay_base64: Option<String>,
+    voiceover_base64: Option<String>,
+    target_height: Option<u32>,
+    camera_zoom: Option<[f64; 3]>,
+    freeze_stops: Option<Vec<FreezeStopSpec>>,
+    append_clean_replay: Option<bool>,
+    speed_segments: Option<Vec<SpeedSegmentSpec>>,
+    watermark: Option<WatermarkSpec>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burn_telestration_clip_ffmpeg_sync(
+            input_path,
+            output_path,
+            start_sec,
+            duration_sec,
+            freeze_sec,
+            pause_duration,
+            overlay_base64,
+            voiceover_base64,
+            target_height,
+            camera_zoom,
+            freeze_stops,
+            append_clean_replay,
+            speed_segments,
+            watermark,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task render telestrasi gagal: {}", e))?
+}
+
+pub fn export_whatsapp_clip_ffmpeg_sync(
     input_path: String,
     output_path: String,
     start_sec: f64,
@@ -1386,7 +1719,7 @@ pub fn export_whatsapp_clip_ffmpeg(
     if has_overlay || has_vo || has_stops || has_speeds || wants_replay {
         let f_sec = freeze_sec.unwrap_or(start_sec + duration_sec / 2.0);
         let p_dur = pause_duration.unwrap_or(if has_overlay { 3.0 } else { 0.0 });
-        return burn_telestration_clip_ffmpeg(
+        return burn_telestration_clip_ffmpeg_sync(
             input_path,
             output_path,
             start_sec,
@@ -1406,6 +1739,13 @@ pub fn export_whatsapp_clip_ffmpeg(
 
     let info = probe_video_info(&input_path)?;
     let (vcodec, _) = detect_video_encoder();
+    let pw_opt = prepare_watermark(watermark.as_ref(), 1280)?;
+    let _wm_cleanup = TempCleanup(
+        pw_opt
+            .as_ref()
+            .map(|p| vec![p.png_path.clone()])
+            .unwrap_or_default(),
+    );
     let mut args = vec![
         "-y".into(),
         "-ss".into(),
@@ -1421,14 +1761,37 @@ pub fn export_whatsapp_clip_ffmpeg(
             "anullsrc=channel_layout=stereo:sample_rate=44100".into(),
         ]);
     }
-    args.extend([
-        "-t".into(),
-        format!("{:.3}", duration_sec.max(0.2)),
-        "-vf".into(),
-        "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p".into(),
-        "-c:v".into(),
-        vcodec.into(),
-    ]);
+    if let Some(ref pw) = pw_opt {
+        args.extend(["-i".into(), pw.png_path.to_string_lossy().to_string()]);
+    }
+    args.extend(["-t".into(), format!("{:.3}", duration_sec.max(0.2))]);
+
+    let audio_in = if info.has_audio { "0:a:0" } else { "1:a:0" };
+    if let Some(ref pw) = pw_opt {
+        let wm_idx = if info.has_audio { 1 } else { 2 };
+        let fc = format!(
+            "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[vbase];{}",
+            build_watermark_overlay_stage("[vbase]", wm_idx, pw)
+        );
+        args.extend([
+            "-filter_complex".into(),
+            fc,
+            "-map".into(),
+            "[vout]".into(),
+            "-map".into(),
+            audio_in.into(),
+        ]);
+    } else {
+        args.extend([
+            "-vf".into(),
+            "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p".into(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            audio_in.into(),
+        ]);
+    }
+    args.extend(["-c:v".into(), vcodec.into()]);
     if vcodec == "h264_videotoolbox" {
         args.extend(["-b:v".into(), "1800k".into(), "-allow_sw".into(), "1".into()]);
     } else if vcodec == "h264_nvenc" {
@@ -1437,11 +1800,6 @@ pub fn export_whatsapp_clip_ffmpeg(
         args.extend(["-crf".into(), "26".into(), "-preset".into(), "faster".into()]);
     }
 
-    if info.has_audio {
-        args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "0:a:0".into()]);
-    } else {
-        args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "1:a:0".into()]);
-    }
     args.extend([
         "-c:a".into(),
         "aac".into(),
@@ -1457,8 +1815,42 @@ pub fn export_whatsapp_clip_ffmpeg(
     ]);
 
     run_ffmpeg(&args)?;
-    apply_watermark_overlay_ffmpeg(&output_path, watermark.as_ref())?;
     Ok(output_path)
+}
+
+#[tauri::command]
+pub async fn export_whatsapp_clip_ffmpeg(
+    input_path: String,
+    output_path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    freeze_sec: Option<f64>,
+    pause_duration: Option<f64>,
+    overlay_base64: Option<String>,
+    voiceover_base64: Option<String>,
+    freeze_stops: Option<Vec<FreezeStopSpec>>,
+    append_clean_replay: Option<bool>,
+    speed_segments: Option<Vec<SpeedSegmentSpec>>,
+    watermark: Option<WatermarkSpec>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_whatsapp_clip_ffmpeg_sync(
+            input_path,
+            output_path,
+            start_sec,
+            duration_sec,
+            freeze_sec,
+            pause_duration,
+            overlay_base64,
+            voiceover_base64,
+            freeze_stops,
+            append_clean_replay,
+            speed_segments,
+            watermark,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task ekspor WhatsApp gagal: {}", e))?
 }
 
 pub fn build_format_filter_graph(
@@ -1483,8 +1875,7 @@ pub fn build_format_filter_graph(
     }
 }
 
-#[tauri::command]
-pub fn export_formatted_clip_ffmpeg(
+pub fn export_formatted_clip_ffmpeg_sync(
     input_path: String,
     output_path: String,
     start_sec: Option<f64>,
@@ -1503,18 +1894,27 @@ pub fn export_formatted_clip_ffmpeg(
     let q_crf = crf.unwrap_or(23).clamp(16, 32);
     let is_vertical = vertical_9x16.unwrap_or(false);
     let h = match target_height {
+        Some(v) if v >= 2160 => 2160u32,
         Some(v) if v <= 720 => 720u32,
         _ => 1080u32,
     };
+    let (base_w, base_h) = target_dimensions(Some(h));
     let (out_w, out_h) = if is_vertical {
-        if h <= 720 { (720, 1280) } else { (1080, 1920) }
+        (base_h, base_w)
     } else {
-        target_dimensions(Some(h))
+        (base_w, base_h)
     };
 
     let info = probe_video_info(&input_path)?;
     let (vcodec, _) = detect_video_encoder();
     let (vf_opt, fc_opt) = build_format_filter_graph(out_w, out_h, is_vertical);
+    let pw_opt = prepare_watermark(watermark.as_ref(), out_w)?;
+    let _wm_cleanup = TempCleanup(
+        pw_opt
+            .as_ref()
+            .map(|p| vec![p.png_path.clone()])
+            .unwrap_or_default(),
+    );
 
     let mut args = vec!["-y".into()];
     if let Some(ss) = start_sec {
@@ -1529,12 +1929,31 @@ pub fn export_formatted_clip_ffmpeg(
             "anullsrc=channel_layout=stereo:sample_rate=44100".into(),
         ]);
     }
+    if let Some(ref pw) = pw_opt {
+        args.extend(["-i".into(), pw.png_path.to_string_lossy().to_string()]);
+    }
     if let Some(dur) = duration_sec {
         args.extend(["-t".into(), format!("{:.3}", dur.max(0.2))]);
     }
 
     let audio_in = if info.has_audio { "0:a:0" } else { "1:a:0" };
-    if let Some(fc) = fc_opt {
+    if let Some(ref pw) = pw_opt {
+        let wm_idx = if info.has_audio { 1 } else { 2 };
+        let base_fc = if let Some(fc) = fc_opt {
+            fc.replace("[vout]", "[vbase]")
+        } else {
+            format!("[0:v]{}[vbase]", vf_opt.unwrap_or_default())
+        };
+        let combined_fc = format!("{};{}", base_fc, build_watermark_overlay_stage("[vbase]", wm_idx, pw));
+        args.extend([
+            "-filter_complex".into(),
+            combined_fc,
+            "-map".into(),
+            "[vout]".into(),
+            "-map".into(),
+            audio_in.into(),
+        ]);
+    } else if let Some(fc) = fc_opt {
         args.extend([
             "-filter_complex".into(),
             fc,
@@ -1556,7 +1975,15 @@ pub fn export_formatted_clip_ffmpeg(
 
     args.extend(["-c:v".into(), vcodec.into()]);
     if vcodec == "h264_videotoolbox" {
-        let br = if q_crf <= 19 {
+        let br = if h >= 2160 {
+            if q_crf <= 19 {
+                "28000k"
+            } else if q_crf <= 24 {
+                "18000k"
+            } else {
+                "10000k"
+            }
+        } else if q_crf <= 19 {
             "8000k"
         } else if q_crf <= 24 {
             "4500k"
@@ -1593,12 +2020,39 @@ pub fn export_formatted_clip_ffmpeg(
     if remove_input.unwrap_or(false) && input_path != output_path {
         let _ = fs::remove_file(&input_path);
     }
-    apply_watermark_overlay_ffmpeg(&output_path, watermark.as_ref())?;
     Ok(output_path)
 }
 
 #[tauri::command]
-pub fn save_overlay_frame_png(
+pub async fn export_formatted_clip_ffmpeg(
+    input_path: String,
+    output_path: String,
+    start_sec: Option<f64>,
+    duration_sec: Option<f64>,
+    target_height: Option<u32>,
+    crf: Option<u8>,
+    vertical_9x16: Option<bool>,
+    remove_input: Option<bool>,
+    watermark: Option<WatermarkSpec>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        export_formatted_clip_ffmpeg_sync(
+            input_path,
+            output_path,
+            start_sec,
+            duration_sec,
+            target_height,
+            crf,
+            vertical_9x16,
+            remove_input,
+            watermark,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task format ekspor gagal: {}", e))?
+}
+
+pub fn save_overlay_frame_png_sync(
     dir_path: String,
     frame_index: u32,
     png_base64: String,
@@ -1620,6 +2074,19 @@ pub fn save_overlay_frame_png(
 }
 
 #[tauri::command]
+pub async fn save_overlay_frame_png(
+    dir_path: String,
+    frame_index: u32,
+    png_base64: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_overlay_frame_png_sync(dir_path, frame_index, png_base64)
+    })
+    .await
+    .map_err(|e| format!("Task simpan frame gagal: {}", e))?
+}
+
+#[tauri::command]
 pub fn cleanup_temp_dir(dir_path: String) -> Result<(), String> {
     let target = PathBuf::from(&dir_path);
     let sys_tmp = std::env::temp_dir();
@@ -1630,8 +2097,7 @@ pub fn cleanup_temp_dir(dir_path: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn burn_animated_telestration_clip_ffmpeg(
+pub fn burn_animated_telestration_clip_ffmpeg_sync(
     input_path: String,
     output_path: String,
     start_sec: f64,
@@ -1660,7 +2126,7 @@ pub fn burn_animated_telestration_clip_ffmpeg(
     let info = probe_video_info(&input_path)?;
     let (out_w, out_h) = target_dimensions(target_height);
     let (fit_w, fit_h, off_x, off_y) = fit_dimensions_in_box(info.width, info.height, out_w, out_h);
-    let (vcodec, vflags) = detect_video_encoder();
+    let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1858,7 +2324,7 @@ pub fn burn_animated_telestration_clip_ffmpeg(
             fs::copy(&parts[0], &base_out)
                 .map_err(|e| format!("Gagal menyalin segmen animasi: {}", e))?;
         } else {
-            concat_playlist_ffmpeg(parts, base_out.clone(), Some(false))?;
+            concat_playlist_ffmpeg_sync(parts, base_out.clone(), Some(false))?;
         }
     } else {
         fs::copy(&moving_str, &base_out)
@@ -1895,6 +2361,49 @@ pub fn burn_animated_telestration_clip_ffmpeg(
 
     apply_watermark_overlay_ffmpeg(&output_path, watermark.as_ref())?;
     Ok(output_path)
+}
+
+#[tauri::command]
+pub async fn burn_animated_telestration_clip_ffmpeg(
+    input_path: String,
+    output_path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    overlay_frames_dir: String,
+    overlay_fps: f64,
+    freeze_sec: Option<f64>,
+    pause_duration: Option<f64>,
+    freeze_overlay_base64: Option<String>,
+    camera_zoom: Option<[f64; 3]>,
+    voiceover_base64: Option<String>,
+    target_height: Option<u32>,
+    freeze_stops: Option<Vec<FreezeStopSpec>>,
+    append_clean_replay: Option<bool>,
+    speed_segments: Option<Vec<SpeedSegmentSpec>>,
+    watermark: Option<WatermarkSpec>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burn_animated_telestration_clip_ffmpeg_sync(
+            input_path,
+            output_path,
+            start_sec,
+            duration_sec,
+            overlay_frames_dir,
+            overlay_fps,
+            freeze_sec,
+            pause_duration,
+            freeze_overlay_base64,
+            camera_zoom,
+            voiceover_base64,
+            target_height,
+            freeze_stops,
+            append_clean_replay,
+            speed_segments,
+            watermark,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task render telestrasi animasi gagal: {}", e))?
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2743,7 +3252,7 @@ mod tests {
 
         // 1x1 transparent PNG in base64
         let tiny_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-        let res = burn_telestration_clip_ffmpeg(
+        let res = burn_telestration_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             out_mp4.to_string_lossy().to_string(),
             0.0,
@@ -2847,7 +3356,7 @@ mod tests {
         assert!(info.duration >= 5.5, "expected duration >= 5.5, got {}", info.duration);
 
         // 3. Verify render_video_clip_ffmpeg (fast_copy = true & fast_copy = false 720p)
-        render_video_clip_ffmpeg(
+        render_video_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             clip_copy_mp4.to_string_lossy().to_string(),
             0.5,
@@ -2860,7 +3369,7 @@ mod tests {
         let copy_info = probe_video_info(&clip_copy_mp4.to_string_lossy()).expect("probe copy clip failed");
         assert!(copy_info.duration >= 1.5, "copy clip duration too short: {}", copy_info.duration);
 
-        render_video_clip_ffmpeg(
+        render_video_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             clip_norm_mp4.to_string_lossy().to_string(),
             0.5,
@@ -2874,7 +3383,7 @@ mod tests {
         assert!(norm_info.duration >= 1.5, "norm clip duration too short: {}", norm_info.duration);
 
         // 4. Verify burn_telestration_clip_ffmpeg with PNG overlay + WebM voiceover + freeze + camera zoom
-        burn_telestration_clip_ffmpeg(
+        burn_telestration_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             tel_mp4.to_string_lossy().to_string(),
             2.0,
@@ -2898,10 +3407,10 @@ mod tests {
         // 5. Verify animated keyframe sequence burn-in + cleanup_temp_dir
         let anim_dir_str = anim_frames_dir.to_string_lossy().to_string();
         for idx in 0..6u32 {
-            save_overlay_frame_png(anim_dir_str.clone(), idx, tiny_png_b64.to_string())
+            save_overlay_frame_png_sync(anim_dir_str.clone(), idx, tiny_png_b64.to_string())
                 .expect("save_overlay_frame_png failed");
         }
-        burn_animated_telestration_clip_ffmpeg(
+        burn_animated_telestration_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             anim_mp4.to_string_lossy().to_string(),
             1.0,
@@ -2926,7 +3435,7 @@ mod tests {
         assert!(anim_info.duration >= 2.5, "animated clip duration too short: {}", anim_info.duration);
 
         // 6. Verify concat_playlist_ffmpeg merging Clip 1 + Telestrated Clip 2
-        concat_playlist_ffmpeg(
+        concat_playlist_ffmpeg_sync(
             vec![
                 clip_norm_mp4.to_string_lossy().to_string(),
                 tel_mp4.to_string_lossy().to_string(),
@@ -2939,7 +3448,7 @@ mod tests {
         assert!(merged_info.duration >= 4.5, "merged duration too short: {}", merged_info.duration);
 
         // 7. Verify export_whatsapp_clip_ffmpeg (plain 720p and overlay+voiceover 720p)
-        export_whatsapp_clip_ffmpeg(
+        export_whatsapp_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             wa_plain_mp4.to_string_lossy().to_string(),
             1.0,
@@ -2960,7 +3469,7 @@ mod tests {
         assert!(wa_plain_info.has_audio);
         assert!(wa_plain_size < 5_000_000, "wa plain file too large: {}", wa_plain_size);
 
-        export_whatsapp_clip_ffmpeg(
+        export_whatsapp_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             wa_rich_mp4.to_string_lossy().to_string(),
             1.0,
@@ -3059,7 +3568,7 @@ mod tests {
         let clip_dur = 3.0;
         let total_freeze = 1.0 + 1.5;
 
-        burn_telestration_clip_ffmpeg(
+        burn_telestration_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             out_tel_mp4.to_string_lossy().to_string(),
             0.0,
@@ -3089,7 +3598,7 @@ mod tests {
             tel_info.duration
         );
 
-        export_whatsapp_clip_ffmpeg(
+        export_whatsapp_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             out_wa_mp4.to_string_lossy().to_string(),
             0.0,
@@ -3118,6 +3627,10 @@ mod tests {
 
     #[test]
     fn test_build_format_filter_graph_landscape_and_vertical() {
+        assert_eq!(target_dimensions(Some(2160)), (3840, 2160));
+        assert_eq!(target_dimensions(Some(1080)), (1920, 1080));
+        assert_eq!(target_dimensions(Some(720)), (1280, 720));
+
         let (vf_land, fc_land) = build_format_filter_graph(1920, 1080, false);
         assert!(fc_land.is_none());
         let vf = vf_land.unwrap();
@@ -3167,7 +3680,7 @@ mod tests {
             run_ffmpeg(&args).expect("generate sample video part failed");
         }
 
-        merge_source_videos_ffmpeg(
+        merge_source_videos_ffmpeg_sync(
             vec![
                 p1.to_string_lossy().to_string(),
                 p2.to_string_lossy().to_string(),
@@ -3354,7 +3867,7 @@ DirectShow audio devices
         };
 
         // 3s source with [1.0..2.5] at 0.5x -> 1.0 + 3.0 + 0.5 = 4.5s output
-        burn_telestration_clip_ffmpeg(
+        burn_telestration_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             out_slm_mp4.to_string_lossy().to_string(),
             0.0,
@@ -3384,7 +3897,7 @@ DirectShow audio devices
             slm_info.duration
         );
 
-        render_video_clip_ffmpeg(
+        render_video_clip_ffmpeg_sync(
             src_mp4.to_string_lossy().to_string(),
             out_wm_mp4.to_string_lossy().to_string(),
             0.0,
@@ -3437,7 +3950,7 @@ DirectShow audio devices
         run_ffmpeg(&gen_args).expect("generate sample clip failed");
 
         let tiny_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-        render_still_slide_ffmpeg(
+        render_still_slide_ffmpeg_sync(
             tiny_png_b64.to_string(),
             slide_mp4.to_string_lossy().to_string(),
             2.0,
@@ -3450,7 +3963,7 @@ DirectShow audio devices
         assert!(slide_info.has_audio);
         assert!(slide_info.duration >= 1.8 && slide_info.duration <= 2.3);
 
-        concat_playlist_ffmpeg(
+        concat_playlist_ffmpeg_sync(
             vec![
                 slide_mp4.to_string_lossy().to_string(),
                 src_mp4.to_string_lossy().to_string(),
@@ -3483,5 +3996,13 @@ DirectShow audio devices
         assert_eq!(fit_dimensions_in_box(1920, 1080, 1280, 720), (1280, 720, 0, 0));
         assert_eq!(fit_dimensions_in_box(1440, 1080, 1280, 720), (960, 720, 160, 0));
         assert_eq!(fit_dimensions_in_box(1920, 800, 1280, 720), (1280, 532, 0, 94));
+    }
+
+    #[test]
+    fn test_export_cancel_flag_aborts_run_ffmpeg() {
+        let local_cancel = AtomicBool::new(true);
+        let res = run_ffmpeg_with_cancel(&["-version".into()], &local_cancel);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("dibatalkan"));
     }
 }

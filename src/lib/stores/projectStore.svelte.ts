@@ -28,6 +28,7 @@ import type {
   MergeProjectOptions,
   MergeProjectPreview,
 } from '$lib/types';
+import { sortPresentationSlides, type ClipSortMode } from '$lib/utils/clipSort';
 
 function loadInitialRecentProjects(): RecentProjectEntry[] {
   if (typeof localStorage === 'undefined') return [];
@@ -1823,6 +1824,14 @@ class ProjectStore {
     const [item] = arr.splice(index, 1);
     arr.splice(nextIdx, 0, item);
     deck.slides = arr;
+    this.syncActiveDeckSlides();
+    this.markDirty();
+  }
+
+  sortActiveDeckSlides(mode: ClipSortMode) {
+    const deck = this.activeDeck;
+    if (!deck || deck.slides.length < 2 || mode === 'default') return;
+    deck.slides = sortPresentationSlides(deck.slides, mode);
     this.syncActiveDeckSlides();
     this.markDirty();
   }

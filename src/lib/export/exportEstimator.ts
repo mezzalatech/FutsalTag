@@ -1,13 +1,14 @@
 export type ExportAspectRatio = '16:9' | '9:16';
+export type ExportResolution = '2160p' | '1080p' | '720p';
 export type ExportCrfPreset = 18 | 23 | 28;
 
 export function estimateExportSizeMb(
   totalDurationSec: number,
-  resolution: '1080p' | '720p',
+  resolution: ExportResolution,
   crf: number,
   aspectRatio: ExportAspectRatio
 ): number {
-  const baseVideoMbps = resolution === '1080p' ? 4.5 : 2.2;
+  const baseVideoMbps = resolution === '2160p' ? 16.0 : resolution === '1080p' ? 4.5 : 2.2;
   const aspectFactor = aspectRatio === '9:16' ? 0.95 : 1.0;
   const crfFactor = Math.pow(2, (23 - crf) / 6);
   const videoMbps = baseVideoMbps * aspectFactor * crfFactor;

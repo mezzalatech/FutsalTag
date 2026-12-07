@@ -365,7 +365,10 @@ html[data-theme="light"] .quick-search-dropdown,
 html[data-theme="royal"] .quick-search-dropdown,
 html[data-theme="soft"] .cfb-popover,
 html[data-theme="light"] .cfb-popover,
-html[data-theme="royal"] .cfb-popover {
+html[data-theme="royal"] .cfb-popover,
+html[data-theme="soft"] .sort-dd-menu,
+html[data-theme="light"] .sort-dd-menu,
+html[data-theme="royal"] .sort-dd-menu {
   background: var(--ft-surface-2);
   border-color: var(--ft-border);
   color: var(--ft-text);
@@ -525,6 +528,12 @@ html[data-theme="royal"] .cfb-btn,
 html[data-theme="soft"] .cfb-trigger,
 html[data-theme="light"] .cfb-trigger,
 html[data-theme="royal"] .cfb-trigger,
+html[data-theme="soft"] .sort-dd-btn,
+html[data-theme="light"] .sort-dd-btn,
+html[data-theme="royal"] .sort-dd-btn,
+html[data-theme="soft"] .dtct-dur-pill:not(.active),
+html[data-theme="light"] .dtct-dur-pill:not(.active),
+html[data-theme="royal"] .dtct-dur-pill:not(.active),
 html[data-theme="soft"] .dif-btn:not(.primary):not(.danger),
 html[data-theme="light"] .dif-btn:not(.primary):not(.danger),
 html[data-theme="royal"] .dif-btn:not(.primary):not(.danger),
@@ -599,6 +608,9 @@ html[data-theme="royal"] .ctx-item:hover:not(:disabled),
 html[data-theme="soft"] .hd-dd-item:hover,
 html[data-theme="light"] .hd-dd-item:hover,
 html[data-theme="royal"] .hd-dd-item:hover,
+html[data-theme="soft"] .sort-dd-item:hover,
+html[data-theme="light"] .sort-dd-item:hover,
+html[data-theme="royal"] .sort-dd-item:hover,
 html[data-theme="soft"] .tm-item:hover:not(:disabled),
 html[data-theme="light"] .tm-item:hover:not(:disabled),
 html[data-theme="royal"] .tm-item:hover:not(:disabled),
@@ -789,7 +801,13 @@ html[data-theme="light"] .quick-match-row,
 html[data-theme="royal"] .quick-match-row,
 html[data-theme="soft"] .cfb-pop-item,
 html[data-theme="light"] .cfb-pop-item,
-html[data-theme="royal"] .cfb-pop-item {
+html[data-theme="royal"] .cfb-pop-item,
+html[data-theme="soft"] .sort-dd-item,
+html[data-theme="light"] .sort-dd-item,
+html[data-theme="royal"] .sort-dd-item,
+html[data-theme="soft"] .dtct-text strong,
+html[data-theme="light"] .dtct-text strong,
+html[data-theme="royal"] .dtct-text strong {
   color: var(--ft-text);
 }
 
@@ -936,10 +954,31 @@ html[data-theme="light"] .ets-btn.active,
 html[data-theme="light"] .tool-btn.active,
 html[data-theme="light"] .tool-pill.active,
 html[data-theme="light"] .btn-res.active,
+html[data-theme="light"] .dtct-dur-pill.active,
 html[data-theme="light"] .vm-toggle-row.on .vm-check {
   background: var(--ft-primary);
   border-color: var(--ft-primary);
   color: #ffffff;
+}
+
+html[data-theme="light"] .deck-auto-title-row {
+  background: var(--ft-accent-soft);
+  border-color: var(--ft-primary);
+}
+
+html[data-theme="light"] .dat-info {
+  color: var(--ft-accent-text);
+}
+
+html[data-theme="light"] .deck-slide-row.active-row {
+  background: var(--ft-accent-soft);
+  border-color: var(--ft-primary);
+}
+
+html[data-theme="light"] .btn-cancel-export {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.55);
+  color: #b91c1c;
 }
 
 html[data-theme="light"] .vm-toggle-row.on {
@@ -999,6 +1038,7 @@ html[data-theme="royal"] .ets-btn.active,
 html[data-theme="royal"] .tool-btn.active,
 html[data-theme="royal"] .tool-pill.active,
 html[data-theme="royal"] .btn-res.active,
+html[data-theme="royal"] .dtct-dur-pill.active,
 html[data-theme="royal"] .vm-toggle-row.on .vm-check {
   background: linear-gradient(135deg, #c69958, #e0bd82);
   border-color: #e4c187;

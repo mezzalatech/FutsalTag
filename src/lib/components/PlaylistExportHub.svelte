@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getHeaderSlotContext } from "$lib/utils/headerSlot";
   import {
     projectStore,
@@ -44,7 +45,13 @@
     ChevronDown,
     Volume2,
     VolumeX,
+    ArrowUpDown,
   } from "lucide-svelte";
+  import {
+    CLIP_SORT_OPTIONS,
+    compareTagForSort,
+    type ClipSortMode,
+  } from "$lib/utils/clipSort";
   import { exportInteractiveHtmlStatsReport } from "$lib/export/htmlStatsReport";
   import CloudExportModal from "$lib/components/CloudExportModal.svelte";
   import {
@@ -70,6 +77,7 @@
     formatEstimatedSize,
     type ExportAspectRatio,
     type ExportCrfPreset,
+    type ExportResolution,
   } from "$lib/export/exportEstimator";
   import {
     exportSportsCodeXml,
@@ -85,27 +93,96 @@
 
   let { onOpenPresentation }: Props = $props();
 
+  interface PreviewTitleCardData {
+    matchTitle: string;
+    timeLabel: string;
+    category: string;
+    categoryColor: string;
+    clipTitle: string;
+    playerLabel?: string;
+    labels: string[];
+    durationSec: number;
+    remainingSec: number;
+  }
+
+  function slideToResolvedClip(
+    s: Extract<PresentationSlide, { kind: "clip" }>,
+  ): ResolvedPlaylistClip {
+    const mId = s.matchId || "__active__";
+    const matchSrc =
+      mId === "__active__"
+        ? null
+        : projectStore.libraryMatches.find((m) => m.id === mId) || null;
+    return {
+      key: s.id,
+      matchId: mId,
+      matchTitle: s.matchTitle || matchSrc?.title || projectStore.videoTitle,
+      videoFilePath:
+        s.videoFilePath ?? matchSrc?.videoFilePath ?? projectStore.videoFilePath,
+      videoSrc: s.videoSrc ?? matchSrc?.videoSrc ?? projectStore.videoSrc,
+      chromaFloorConfig: s.chromaFloorConfig ?? matchSrc?.chromaFloorConfig,
+      tag: s.tag,
+      hasTelestration:
+        (s.tag.drawings?.length ?? 0) > 0 ||
+        Boolean(s.tag.voiceoverAudioBase64),
+      useTelestration: s.showTelestration !== false,
+    };
+  }
+
+  const activeDeck = $derived(projectStore.activeDeck);
   const filteredClips = $derived(projectStore.getFilteredPlaylistClips());
+  let clipSortMode = $state<ClipSortMode>("default");
+  const sortedFilteredClips = $derived.by(() =>
+    clipSortMode === "default"
+      ? filteredClips
+      : [...filteredClips].sort((a, b) =>
+          compareTagForSort(a, b, clipSortMode),
+        ),
+  );
+  let openSortMenu = $state<null | "clips" | "deck">(null);
+  let previewSource = $state<"clips" | "deck">("clips");
   let selectedItemIndex = $state(0);
+  let selectedDeckSlideIdx = $state(0);
+  const activeDeckSlide = $derived(
+    activeDeck.slides[selectedDeckSlideIdx] ?? null,
+  );
+  const activePreviewNonClipSlide = $derived(
+    previewSource === "deck" &&
+      activeDeckSlide &&
+      activeDeckSlide.kind !== "clip"
+      ? activeDeckSlide
+      : null,
+  );
   const activePreviewClip = $derived(
-    filteredClips[selectedItemIndex] ?? filteredClips[0] ?? null,
+    previewSource === "deck"
+      ? activeDeckSlide?.kind === "clip"
+        ? slideToResolvedClip(activeDeckSlide)
+        : null
+      : (sortedFilteredClips[selectedItemIndex] ??
+          sortedFilteredClips[0] ??
+          null),
   );
   const activePreviewSrc = $derived(
     activePreviewClip?.videoSrc ?? projectStore.videoSrc,
   );
   const hasMultiMatch = $derived(
-    new Set(filteredClips.map((c) => c.matchId)).size > 1,
+    new Set(sortedFilteredClips.map((c) => c.matchId)).size > 1,
   );
   let isPlayingPresentation = $state(false);
   let presentationVideoEl = $state<HTMLVideoElement | null>(null);
   let presentationFrameEl = $state<HTMLDivElement | null>(null);
   let presentationTelCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let previewVideoRect = $state({ left: 0, top: 0, width: 0, height: 0 });
   let isPreviewFreezing = $state(false);
   let previewFreezeRemaining = $state(0);
   let previewFreezeDuration = $state(3);
   let previewFreezeStartedMs = 0;
   let isPreviewReplayPass = $state(false);
   let previewFreezeTimer: ReturnType<typeof setInterval> | null = null;
+  let activePreviewTitleCard = $state<PreviewTitleCardData | null>(null);
+  let previewTitleCardTimer: ReturnType<typeof setInterval> | null = null;
+  let previewSlideAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingClipAfterTitleCard: ResolvedPlaylistClip | null = null;
   let previewVoiceAudio: HTMLAudioElement | null = null;
   let previewVoicePlayedKey = "";
   let previewTriggeredStopIds = new Set<string>();
@@ -129,10 +206,9 @@
 
   let showMoreExportMenu = $state(false);
 
-  const activeDeck = $derived(projectStore.activeDeck);
   const allFilteredChecked = $derived(
-    filteredClips.length > 0 &&
-      filteredClips.every((c) => selectedClipKeys.includes(c.key)),
+    sortedFilteredClips.length > 0 &&
+      sortedFilteredClips.every((c) => selectedClipKeys.includes(c.key)),
   );
 
   function fmtClipClock(sec: number): string {
@@ -154,15 +230,15 @@
     if (allFilteredChecked) {
       selectedClipKeys = [];
     } else {
-      selectedClipKeys = filteredClips.map((c) => c.key);
+      selectedClipKeys = sortedFilteredClips.map((c) => c.key);
     }
   }
 
   function sendSelectedClipsToDeck() {
     const toAdd =
       selectedClipKeys.length > 0
-        ? filteredClips.filter((c) => selectedClipKeys.includes(c.key))
-        : filteredClips;
+        ? sortedFilteredClips.filter((c) => selectedClipKeys.includes(c.key))
+        : sortedFilteredClips;
     if (toAdd.length === 0) return;
     projectStore.addClipsToActiveDeck(toAdd);
     selectedClipKeys = [];
@@ -309,8 +385,8 @@
   function handleOpenPresentationFromDeck() {
     if (activeDeck.slides.length > 0) {
       projectStore.presentationSlides = activeDeck.slides;
-    } else if (filteredClips.length > 0) {
-      projectStore.presentationSlides = filteredClips.map((c, idx) => ({
+    } else if (sortedFilteredClips.length > 0) {
+      projectStore.presentationSlides = sortedFilteredClips.map((c, idx) => ({
         id: `pres-${idx}-${c.key}`,
         kind: "clip",
         title: c.tag.title,
@@ -370,16 +446,26 @@
 
   // Export Settings State
   let exportMode = $state<ExportMode>("merged_video");
-  let outputResolution = $state<"1080p" | "720p">("1080p");
+  let outputResolution = $state<ExportResolution>("1080p");
   let outputAspectRatio = $state<ExportAspectRatio>("16:9");
   let outputCrf = $state<ExportCrfPreset>(23);
   let isExporting = $state(false);
+  let isExportCancelled = $state(false);
   let exportProgress = $state(0);
   let exportStatusMessage = $state("");
   let exportSuccessPath = $state<string | null>(null);
 
+  async function handleCancelExport() {
+    if (!isExporting || isExportCancelled) return;
+    isExportCancelled = true;
+    exportStatusMessage = "Membatalkan proses render...";
+    if (isTauriDesktop()) {
+      await invoke("cancel_active_ffmpeg_export").catch(() => {});
+    }
+  }
+
   const totalEstimatedDurationSec = $derived.by(() => {
-    return filteredClips.reduce((sum, c) => {
+    return sortedFilteredClips.reduce((sum, c) => {
       return sum + estimateClipRenderedDuration(c.tag, c.useTelestration);
     }, 0);
   });
@@ -402,10 +488,21 @@
   });
 
   $effect(() => {
-    if (filteredClips.length === 0) {
+    if (sortedFilteredClips.length === 0) {
       selectedItemIndex = 0;
-    } else if (selectedItemIndex >= filteredClips.length) {
-      selectedItemIndex = filteredClips.length - 1;
+    } else if (selectedItemIndex >= sortedFilteredClips.length) {
+      selectedItemIndex = sortedFilteredClips.length - 1;
+    }
+  });
+
+  $effect(() => {
+    if (activeDeck.slides.length === 0) {
+      selectedDeckSlideIdx = 0;
+      if (previewSource === "deck") {
+        previewSource = "clips";
+      }
+    } else if (selectedDeckSlideIdx >= activeDeck.slides.length) {
+      selectedDeckSlideIdx = activeDeck.slides.length - 1;
     }
   });
 
@@ -414,10 +511,20 @@
       clearInterval(previewFreezeTimer);
       previewFreezeTimer = null;
     }
+    if (previewTitleCardTimer) {
+      clearInterval(previewTitleCardTimer);
+      previewTitleCardTimer = null;
+    }
+    if (previewSlideAdvanceTimer) {
+      clearTimeout(previewSlideAdvanceTimer);
+      previewSlideAdvanceTimer = null;
+    }
     if (previewVoiceAudio) {
       previewVoiceAudio.pause();
       previewVoiceAudio = null;
     }
+    pendingClipAfterTitleCard = null;
+    activePreviewTitleCard = null;
     isPreviewFreezing = false;
     previewFreezeRemaining = 0;
     previewFreezeStartedMs = 0;
@@ -425,7 +532,7 @@
   }
 
   function syncPresentationCanvasSize() {
-    if (!presentationFrameEl || !presentationTelCanvasEl) return;
+    if (!presentationFrameEl) return;
     const cw = presentationFrameEl.clientWidth;
     const ch = presentationFrameEl.clientHeight;
     if (cw <= 0 || ch <= 0) return;
@@ -453,6 +560,9 @@
         offsetX = (cw - renderW) / 2;
       }
     }
+
+    previewVideoRect = { left: offsetX, top: offsetY, width: renderW, height: renderH };
+    if (!presentationTelCanvasEl) return;
 
     const dpr = window.devicePixelRatio || 1;
     presentationTelCanvasEl.width = Math.max(1, Math.round(renderW * dpr));
@@ -608,17 +718,7 @@
     };
   });
 
-  async function playPresentationItem(idx: number) {
-    if (filteredClips.length === 0 || idx < 0 || idx >= filteredClips.length)
-      return;
-    cleanupPreviewMedia();
-    previewTriggeredStopIds.clear();
-    previewVoicePlayedKey = "";
-    selectedItemIndex = idx;
-    const clip = filteredClips[idx];
-    lastSyncedPreviewKey = clip.key;
-    await tick();
-    syncPresentationCanvasSize();
+  function startClipVideoPlayback(clip: ResolvedPlaylistClip) {
     if (!presentationVideoEl) return;
     const seekAndPlay = () => {
       if (!presentationVideoEl) return;
@@ -643,6 +743,135 @@
     }
   }
 
+  function skipPreviewTitleCard() {
+    if (previewTitleCardTimer) {
+      clearInterval(previewTitleCardTimer);
+      previewTitleCardTimer = null;
+    }
+    const nextClip = pendingClipAfterTitleCard;
+    pendingClipAfterTitleCard = null;
+    activePreviewTitleCard = null;
+    if (nextClip) {
+      startClipVideoPlayback(nextClip);
+    } else {
+      isPlayingPresentation = false;
+    }
+  }
+
+  function playClipWithOptionalTitleCard(
+    clip: ResolvedPlaylistClip,
+    forceTitleCard = false,
+    isExternalVideo = false,
+  ) {
+    const showCard =
+      (forceTitleCard || activeDeck.showTitleCardBeforeClip) &&
+      !isExternalVideo;
+    if (showCard) {
+      const dur = Math.max(0.5, activeDeck.titleCardDurationSec || 2.0);
+      if (presentationVideoEl) {
+        presentationVideoEl.pause();
+        const prepareStart = () => {
+          if (presentationVideoEl) {
+            presentationVideoEl.currentTime = clip.tag.startTime;
+            syncPresentationCanvasSize();
+          }
+        };
+        if (presentationVideoEl.readyState >= 1) prepareStart();
+        else
+          presentationVideoEl.addEventListener("loadedmetadata", prepareStart, {
+            once: true,
+          });
+      }
+      pendingClipAfterTitleCard = clip;
+      activePreviewTitleCard = {
+        matchTitle: clip.matchTitle,
+        timeLabel: projectStore.formatMatchClock(clip.tag.startTime),
+        category: clip.tag.category,
+        categoryColor: clip.tag.color,
+        clipTitle: clip.tag.title,
+        playerLabel: clip.tag.playerLabel,
+        labels: (clip.tag.labels ?? []).map((l) => l.name),
+        durationSec: dur,
+        remainingSec: dur,
+      };
+      isPlayingPresentation = true;
+      if (previewTitleCardTimer) clearInterval(previewTitleCardTimer);
+      previewTitleCardTimer = setInterval(() => {
+        if (!activePreviewTitleCard) {
+          skipPreviewTitleCard();
+          return;
+        }
+        const rem = activePreviewTitleCard.remainingSec - 0.1;
+        if (rem <= 0) {
+          skipPreviewTitleCard();
+        } else {
+          activePreviewTitleCard = {
+            ...activePreviewTitleCard,
+            remainingSec: rem,
+          };
+        }
+      }, 100);
+      return;
+    }
+    startClipVideoPlayback(clip);
+  }
+
+  async function playPresentationItem(idx: number) {
+    if (
+      sortedFilteredClips.length === 0 ||
+      idx < 0 ||
+      idx >= sortedFilteredClips.length
+    )
+      return;
+    cleanupPreviewMedia();
+    previewSource = "clips";
+    previewTriggeredStopIds.clear();
+    previewVoicePlayedKey = "";
+    selectedItemIndex = idx;
+    const clip = sortedFilteredClips[idx];
+    lastSyncedPreviewKey = clip.key;
+    await tick();
+    syncPresentationCanvasSize();
+    playClipWithOptionalTitleCard(clip, false, false);
+  }
+
+  async function playDeckSlide(idx: number, forceTitleCard = false) {
+    if (
+      activeDeck.slides.length === 0 ||
+      idx < 0 ||
+      idx >= activeDeck.slides.length
+    )
+      return;
+    cleanupPreviewMedia();
+    previewSource = "deck";
+    selectedDeckSlideIdx = idx;
+    previewTriggeredStopIds.clear();
+    previewVoicePlayedKey = "";
+    const slide = activeDeck.slides[idx];
+    if (slide.kind === "clip") {
+      const clip = slideToResolvedClip(slide);
+      lastSyncedPreviewKey = clip.key;
+      await tick();
+      syncPresentationCanvasSize();
+      playClipWithOptionalTitleCard(
+        clip,
+        forceTitleCard,
+        slide.id.startsWith("extvid-"),
+      );
+    } else {
+      if (presentationVideoEl) presentationVideoEl.pause();
+      isPlayingPresentation = true;
+      const slideMs = slide.kind === "image" ? 3500 : 3000;
+      previewSlideAdvanceTimer = setTimeout(() => {
+        if (idx + 1 < activeDeck.slides.length) {
+          playDeckSlide(idx + 1);
+        } else {
+          isPlayingPresentation = false;
+        }
+      }, slideMs);
+    }
+  }
+
   $effect(() => {
     const vol = projectStore.videoVolume;
     const muted = projectStore.videoMuted;
@@ -654,8 +883,8 @@
 
   function handlePresentationTimeUpdate() {
     if (!presentationVideoEl) return;
-    const clip = filteredClips[selectedItemIndex];
-    if (!clip) return;
+    const clip = activePreviewClip;
+    if (!clip || activePreviewTitleCard) return;
 
     const ct = presentationVideoEl.currentTime;
     const speedSegs = getEffectiveSpeedSegmentsForTag(clip.tag);
@@ -726,7 +955,15 @@
         return;
       }
       isPreviewReplayPass = false;
-      if (selectedItemIndex + 1 < filteredClips.length) {
+      if (previewSource === "deck") {
+        if (selectedDeckSlideIdx + 1 < activeDeck.slides.length) {
+          playDeckSlide(selectedDeckSlideIdx + 1);
+        } else {
+          presentationVideoEl.pause();
+          isPlayingPresentation = false;
+          selectedDeckSlideIdx = 0;
+        }
+      } else if (selectedItemIndex + 1 < sortedFilteredClips.length) {
         playPresentationItem(selectedItemIndex + 1);
       } else {
         presentationVideoEl.pause();
@@ -738,14 +975,15 @@
 
   function moveItem(index: number, direction: "up" | "down") {
     projectStore.moveFilteredClip(
-      filteredClips.map((c) => c.key),
+      sortedFilteredClips.map((c) => c.key),
       index,
       direction === "up" ? -1 : 1,
     );
+    clipSortMode = "default";
   }
 
   function removeItem(index: number) {
-    const clip = filteredClips[index];
+    const clip = sortedFilteredClips[index];
     if (clip) projectStore.excludeFilteredClip(clip.key);
   }
 
@@ -754,7 +992,7 @@
     const useDeckSource = activeDeck.slides.length > 0;
     const sourceSlides: PresentationSlide[] = useDeckSource
       ? activeDeck.slides
-      : filteredClips.map((c) => ({
+      : sortedFilteredClips.map((c) => ({
           id: `flt-${c.key}`,
           kind: "clip" as const,
           title: c.tag.title,
@@ -773,63 +1011,69 @@
       return;
     }
 
-    const slideToResolvedClip = (
-      s: Extract<PresentationSlide, { kind: "clip" }>,
-    ): ResolvedPlaylistClip => {
-      const mId = s.matchId || "__active__";
-      const matchSrc =
-        mId === "__active__"
-          ? null
-          : projectStore.libraryMatches.find((m) => m.id === mId) || null;
-      return {
-        key: s.id,
-        matchId: mId,
-        matchTitle: s.matchTitle || matchSrc?.title || projectStore.videoTitle,
-        videoFilePath:
-          s.videoFilePath ??
-          matchSrc?.videoFilePath ??
-          projectStore.videoFilePath,
-        videoSrc: s.videoSrc ?? matchSrc?.videoSrc ?? projectStore.videoSrc,
-        chromaFloorConfig: s.chromaFloorConfig ?? matchSrc?.chromaFloorConfig,
-        tag: s.tag,
-        hasTelestration:
-          (s.tag.drawings?.length ?? 0) > 0 ||
-          Boolean(s.tag.voiceoverAudioBase64),
-        useTelestration: s.showTelestration !== false,
-      };
-    };
-
     const clipSlides = sourceSlides.filter(
       (s): s is Extract<PresentationSlide, { kind: "clip" }> =>
         s.kind === "clip",
     );
 
     isExporting = true;
+    isExportCancelled = false;
     exportProgress = 5;
     exportStatusMessage = "Menyiapkan klip dan parameter render FFmpeg...";
     exportSuccessPath = null;
+    let unlistenProgress: UnlistenFn | null = null;
+    let itemProgressBase = 5;
+    let itemProgressSpan = 10;
+    let itemExpectedDurSec = 10;
+    let currentStepLabel = exportStatusMessage;
 
-    const targetHeight = outputResolution === "720p" ? 720 : 1080;
-    const stillH =
-      outputAspectRatio === "9:16"
-        ? targetHeight === 720
-          ? 1280
-          : 1920
-        : targetHeight;
-    const stillW =
-      outputAspectRatio === "9:16"
-        ? targetHeight
-        : targetHeight === 720
-          ? 1280
-          : 1920;
-    const renderW = targetHeight === 720 ? 1280 : 1920;
-    const renderH = targetHeight === 720 ? 720 : 1080;
+    const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
+    const assertNotCancelled = () => {
+      if (isExportCancelled) {
+        throw new Error("Ekspor dibatalkan oleh pengguna.");
+      }
+    };
+
+    const targetHeight =
+      outputResolution === "2160p"
+        ? 2160
+        : outputResolution === "720p"
+          ? 720
+          : 1080;
+    const baseW =
+      targetHeight === 2160 ? 3840 : targetHeight === 720 ? 1280 : 1920;
+    const stillW = outputAspectRatio === "9:16" ? targetHeight : baseW;
+    const stillH = outputAspectRatio === "9:16" ? baseW : targetHeight;
+    const renderW = baseW;
+    const renderH = targetHeight;
+    const animW = Math.min(renderW, 1920);
+    const animH = Math.min(renderH, 1080);
 
     try {
       const isAbsPath = (p: string | null | undefined) =>
         Boolean(p && (p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p)));
 
       if (isTauriDesktop()) {
+        await invoke("reset_ffmpeg_cancel_flag").catch(() => {});
+        unlistenProgress = await listen<{ out_time_sec: number }>(
+          "ffmpeg-render-progress",
+          (ev) => {
+            if (!isExporting || isExportCancelled) return;
+            const t = ev.payload?.out_time_sec ?? -1;
+            if (t >= 0) {
+              const frac = Math.min(0.96, t / Math.max(1, itemExpectedDurSec));
+              const nextPct = Math.min(
+                99,
+                Math.floor(itemProgressBase + frac * itemProgressSpan),
+              );
+              if (nextPct > exportProgress) {
+                exportProgress = nextPct;
+              }
+              exportStatusMessage = `${currentStepLabel} (${t.toFixed(1)}s / ${itemExpectedDurSec.toFixed(1)}s)`;
+            }
+          },
+        );
+
         const resolvedClipsForCheck = clipSlides.map(slideToResolvedClip);
         const missingVideo = resolvedClipsForCheck.find(
           (c) => !isAbsPath(c.videoFilePath),
@@ -943,14 +1187,19 @@
             const totalFrames = Math.max(2, Math.ceil(clipDur * overlayFps));
             try {
               for (let fi = 0; fi < totalFrames; fi++) {
+                assertNotCancelled();
                 const t = Math.min(
                   tag.endTime,
                   tag.startTime + fi / overlayFps,
                 );
+                if (fi % 4 === 0) {
+                  exportStatusMessage = `${currentStepLabel} (frame overlay ${fi + 1}/${totalFrames})`;
+                  await yieldToUi();
+                }
                 const pngBase64 = renderDrawingsToDataUrl(
                   drawings,
-                  renderW,
-                  renderH,
+                  animW,
+                  animH,
                   t,
                   {
                     chromaConfig,
@@ -967,6 +1216,7 @@
                   pngBase64,
                 });
               }
+              assertNotCancelled();
 
               await invoke<string>("burn_animated_telestration_clip_ffmpeg", {
                 inputPath,
@@ -1069,9 +1319,18 @@
           const renderedClips: string[] = [];
 
           for (let i = 0; i < sourceSlides.length; i++) {
+            assertNotCancelled();
             const slide = sourceSlides[i];
+            itemProgressBase =
+              15 + Math.floor((i / sourceSlides.length) * 70);
+            itemProgressSpan = Math.max(
+              1,
+              Math.floor(70 / sourceSlides.length),
+            );
             if (slide.kind === "title") {
-              exportStatusMessage = `Merender slide judul ${i + 1}/${sourceSlides.length}: ${slide.title}...`;
+              itemExpectedDurSec = 3.0;
+              currentStepLabel = `Merender slide judul ${i + 1}/${sourceSlides.length}: ${slide.title}`;
+              exportStatusMessage = `${currentStepLabel}...`;
               const pngB64 = renderTitleSlideDataUrl({
                 title: slide.title,
                 subtitle: slide.subtitle,
@@ -1089,7 +1348,9 @@
               });
               renderedClips.push(tempSlidePath);
             } else if (slide.kind === "image") {
-              exportStatusMessage = `Merender slide gambar ${i + 1}/${sourceSlides.length}: ${slide.title}...`;
+              itemExpectedDurSec = 3.5;
+              currentStepLabel = `Merender slide gambar ${i + 1}/${sourceSlides.length}: ${slide.title}`;
+              exportStatusMessage = `${currentStepLabel}...`;
               const pngB64 = await renderImageSlideDataUrl({
                 imageDataUrl: slide.imageDataUrl,
                 title: slide.title,
@@ -1112,7 +1373,10 @@
                 activeDeck.showTitleCardBeforeClip &&
                 !slide.id.startsWith("extvid-")
               ) {
-                exportStatusMessage = `Merender kartu judul ${i + 1}/${sourceSlides.length}: ${clip.tag.title}...`;
+                const cardDur = activeDeck.titleCardDurationSec || 2.0;
+                itemExpectedDurSec = cardDur;
+                currentStepLabel = `Merender kartu judul ${i + 1}/${sourceSlides.length}: ${clip.tag.title}`;
+                exportStatusMessage = `${currentStepLabel}...`;
                 const cardB64 = renderClipTitleCardDataUrl({
                   matchTitle: clip.matchTitle,
                   timeLabel: `${projectStore.formatMatchClock(clip.tag.startTime)}`,
@@ -1128,13 +1392,19 @@
                 await invoke<string>("render_still_slide_ffmpeg", {
                   imageBase64: cardB64,
                   outputPath: cardPath,
-                  durationSec: activeDeck.titleCardDurationSec || 2.0,
+                  durationSec: cardDur,
                   targetHeight,
                   vertical9x16: outputAspectRatio === "9:16",
                 });
                 renderedClips.push(cardPath);
               }
-              exportStatusMessage = `Merender klip ${i + 1}/${sourceSlides.length}: [${clip.matchTitle}] ${clip.tag.title}...`;
+              assertNotCancelled();
+              itemExpectedDurSec = Math.max(
+                0.5,
+                estimateClipRenderedDuration(clip.tag, clip.useTelestration),
+              );
+              currentStepLabel = `Merender klip ${i + 1}/${sourceSlides.length}: [${clip.matchTitle}] ${clip.tag.title}`;
+              exportStatusMessage = `${currentStepLabel}...`;
               const tempClipPath = `${tempDir}${sep}futsaltag_pl_${i}_${Date.now()}.mp4`;
               await renderClipToPath(clip, tempClipPath);
               renderedClips.push(tempClipPath);
@@ -1143,8 +1413,12 @@
               15 + Math.floor(((i + 1) / sourceSlides.length) * 70);
           }
 
-          exportStatusMessage =
-            "Menggabungkan seluruh klip menjadi 1 video presentasi...";
+          assertNotCancelled();
+          itemProgressBase = 85;
+          itemProgressSpan = 14;
+          itemExpectedDurSec = Math.max(2, totalEstimatedDurationSec);
+          currentStepLabel = "Menggabungkan seluruh klip menjadi 1 video presentasi";
+          exportStatusMessage = `${currentStepLabel}...`;
           await invoke<string>("concat_playlist_ffmpeg", {
             clipPaths: renderedClips,
             outputPath: finalPath,
@@ -1172,7 +1446,14 @@
           const sep =
             targetDir.endsWith("/") || targetDir.endsWith("\\") ? "" : "/";
           for (let i = 0; i < clips.length; i++) {
+            assertNotCancelled();
             const clip = clips[i];
+            itemProgressBase = 10 + Math.floor((i / clips.length) * 90);
+            itemProgressSpan = Math.max(1, Math.floor(90 / clips.length));
+            itemExpectedDurSec = Math.max(
+              0.5,
+              estimateClipRenderedDuration(clip.tag, clip.useTelestration),
+            );
             const safeCat = clip.tag.category.replace(/[^a-zA-Z0-9_-]/g, "_");
             const safeTitle = clip.tag.title
               .replace(/[^a-zA-Z0-9_-]/g, "_")
@@ -1191,7 +1472,8 @@
               outPath = `${targetDir}${sep}${idxStr}_${matchPrefix}${safeCat}_${safeTitle}.mp4`;
             }
 
-            exportStatusMessage = `Merender klip ${i + 1}/${clips.length}: [${clip.matchTitle}] ${clip.tag.title}...`;
+            currentStepLabel = `Merender klip ${i + 1}/${clips.length}: [${clip.matchTitle}] ${clip.tag.title}`;
+            exportStatusMessage = `${currentStepLabel}...`;
             await renderClipToPath(clip, outPath);
             exportProgress = 10 + Math.floor(((i + 1) / clips.length) * 90);
           }
@@ -1215,9 +1497,19 @@
         exportSuccessPath = `Web_Preview_${exportMode}`;
       }
     } catch (err: any) {
-      exportStatusMessage = `Gagal ekspor: ${err?.message || err}`;
+      const msg = String(err?.message || err);
+      if (isExportCancelled || msg.toLowerCase().includes("dibatalkan")) {
+        exportProgress = 0;
+        exportStatusMessage = "Ekspor dibatalkan oleh pengguna.";
+      } else {
+        exportStatusMessage = `Gagal ekspor: ${msg}`;
+      }
     } finally {
+      if (unlistenProgress) {
+        unlistenProgress();
+      }
       isExporting = false;
+      isExportCancelled = false;
     }
   }
 
@@ -1440,7 +1732,12 @@
   </div>
 {/snippet}
 
-<svelte:window onclick={() => (showMoreExportMenu = false)} />
+<svelte:window
+  onclick={() => {
+    showMoreExportMenu = false;
+    openSortMenu = null;
+  }}
+/>
 <div class="playlist-export-hub">
   <!-- MAIN BODY: MOMEN 3-COLUMN LAYOUT (CLIPS SOURCE | PREVIEW STAGE | PRESENTASI & EXPORT) -->
   <div class="hub-grid">
@@ -1452,10 +1749,61 @@
         <div class="items-header">
           <div class="title-wrap">
             <Layers size={15} />
-            <span class="title-text">Klip ({filteredClips.length})</span>
+            <span class="title-text">Klip ({sortedFilteredClips.length})</span>
           </div>
           <div class="items-hdr-actions">
-            {#if filteredClips.length > 0}
+            {#if sortedFilteredClips.length > 0}
+              <div class="sort-dd-anchor">
+                <button
+                  type="button"
+                  class="sort-dd-btn"
+                  class:active={clipSortMode !== "default" ||
+                    openSortMenu === "clips"}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    openSortMenu = openSortMenu === "clips" ? null : "clips";
+                  }}
+                  title="Urutkan daftar klip"
+                  aria-label="Urutkan klip"
+                >
+                  <ArrowUpDown size={11} />
+                  <ChevronDown size={10} />
+                </button>
+                {#if openSortMenu === "clips"}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <div
+                    class="sort-dd-menu left-align"
+                    role="menu"
+                    tabindex="-1"
+                    onclick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      class="sort-dd-item"
+                      class:active={clipSortMode === "default"}
+                      onclick={() => {
+                        clipSortMode = "default";
+                        openSortMenu = null;
+                      }}
+                    >
+                      <span>Urutan Asli</span>
+                    </button>
+                    {#each CLIP_SORT_OPTIONS as opt (opt.id)}
+                      <button
+                        type="button"
+                        class="sort-dd-item"
+                        class:active={clipSortMode === opt.id}
+                        onclick={() => {
+                          clipSortMode = opt.id;
+                          openSortMenu = null;
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
               <button
                 type="button"
                 class="btn-select-all"
@@ -1472,7 +1820,7 @@
                 <ArrowRight size={12} />
                 <span
                   >Ke Presentasi ({selectedClipKeys.length ||
-                    filteredClips.length})</span
+                    sortedFilteredClips.length})</span
                 >
               </button>
             {/if}
@@ -1480,7 +1828,7 @@
         </div>
 
         <div class="items-scroll">
-          {#if filteredClips.length === 0}
+          {#if sortedFilteredClips.length === 0}
             <div class="empty-playlist">
               <p>Belum ada klip sesuai filter.</p>
               <span
@@ -1489,10 +1837,11 @@
               >
             </div>
           {:else}
-            {#each filteredClips as clip, idx (clip.key)}
+            {#each sortedFilteredClips as clip, idx (clip.key)}
               <div
                 class="playlist-item-row"
-                class:active-row={selectedItemIndex === idx}
+                class:active-row={previewSource === "clips" &&
+                  selectedItemIndex === idx}
                 onclick={() => playPresentationItem(idx)}
                 role="button"
                 tabindex="0"
@@ -1586,7 +1935,7 @@
                     </button>
                     <button
                       class="btn-order"
-                      disabled={idx === filteredClips.length - 1}
+                      disabled={idx === sortedFilteredClips.length - 1}
                       onclick={(e) => {
                         e.stopPropagation();
                         moveItem(idx, "down");
@@ -1622,16 +1971,60 @@
             <Tv size={15} />
             <span>Preview</span>
           </div>
-          {#if activePreviewClip}
+          {#if activePreviewTitleCard}
             <span class="now-playing-badge">
-              [{activePreviewClip.matchTitle}] Klip #{selectedItemIndex + 1}: {activePreviewClip
-                .tag.title}
+              Kartu Judul · [{activePreviewTitleCard.matchTitle}] {activePreviewTitleCard.clipTitle}
+            </span>
+          {:else if activePreviewNonClipSlide}
+            <span class="now-playing-badge">
+              Slide #{selectedDeckSlideIdx + 1}: {activePreviewNonClipSlide.title}
+            </span>
+          {:else if activePreviewClip}
+            <span class="now-playing-badge">
+              [{activePreviewClip.matchTitle}] {previewSource === "deck"
+                ? `Slide #${selectedDeckSlideIdx + 1}`
+                : `Klip #${selectedItemIndex + 1}`}: {activePreviewClip.tag
+                .title}
             </span>
           {/if}
         </div>
 
         <div class="video-frame" bind:this={presentationFrameEl}>
-          {#if activePreviewSrc}
+          {#if activePreviewNonClipSlide?.kind === "title"}
+            <div
+              class="pres-nonclip-stage"
+              style="background: radial-gradient(circle at top right, rgba(56,189,248,0.18), transparent 55%), linear-gradient(135deg, {activePreviewNonClipSlide.bgColor || '#0f172a'}, #020617);"
+            >
+              {#if projectStore.clubLogoDataUrl && projectStore.watermarkConfig.enabled}
+                <img
+                  src={projectStore.clubLogoDataUrl}
+                  alt="Logo Klub"
+                  class="pres-title-logo"
+                />
+              {/if}
+              <h3>{activePreviewNonClipSlide.title}</h3>
+              {#if activePreviewNonClipSlide.subtitle}
+                <p>{activePreviewNonClipSlide.subtitle}</p>
+              {/if}
+            </div>
+          {:else if activePreviewNonClipSlide?.kind === "image"}
+            <div class="pres-image-stage">
+              <img
+                src={activePreviewNonClipSlide.imageDataUrl}
+                alt={activePreviewNonClipSlide.title}
+              />
+              {#if activePreviewNonClipSlide.title || activePreviewNonClipSlide.caption}
+                <div class="pres-img-caption">
+                  {[
+                    activePreviewNonClipSlide.title,
+                    activePreviewNonClipSlide.caption,
+                  ]
+                    .filter(Boolean)
+                    .join(" — ")}
+                </div>
+              {/if}
+            </div>
+          {:else if activePreviewSrc}
             <!-- svelte-ignore a11y_media_has_caption -->
             <video
               bind:this={presentationVideoEl}
@@ -1642,13 +2035,31 @@
                 syncPresentationCanvasSize();
                 drawPresentationOverlay();
               }}
-              onloadeddata={drawPresentationOverlay}
+              onloadeddata={() => {
+                syncPresentationCanvasSize();
+                drawPresentationOverlay();
+              }}
               onseeked={drawPresentationOverlay}
               ontimeupdate={handlePresentationTimeUpdate}
             ></video>
             <canvas bind:this={presentationTelCanvasEl} class="pres-tel-canvas"
             ></canvas>
-            {#if isPreviewFreezing}
+            {#if projectStore.clubLogoDataUrl && projectStore.watermarkConfig.enabled && !activePreviewTitleCard}
+              <div
+                class="pres-wm-layer"
+                style={previewVideoRect.width > 0
+                  ? `left:${previewVideoRect.left}px;top:${previewVideoRect.top}px;width:${previewVideoRect.width}px;height:${previewVideoRect.height}px;`
+                  : "inset:0;"}
+              >
+                <img
+                  src={projectStore.clubLogoDataUrl}
+                  alt="Watermark Logo Klub"
+                  class="pres-live-watermark pos-{projectStore.watermarkConfig.position}"
+                  style="opacity: {projectStore.watermarkConfig.opacity}; width: {Math.round(Math.max(0.04, Math.min(0.25, projectStore.watermarkConfig.scaleRatio)) * 100)}%;"
+                />
+              </div>
+            {/if}
+            {#if isPreviewFreezing && !activePreviewTitleCard}
               <div class="pres-hud-pill">
                 <span
                   >JEDA ANALISIS · {Math.max(0, previewFreezeRemaining).toFixed(
@@ -1656,7 +2067,7 @@
                   )}s</span
                 >
               </div>
-            {:else if isPreviewReplayPass}
+            {:else if isPreviewReplayPass && !activePreviewTitleCard}
               <div class="pres-hud-pill replay">
                 <span>REPLAY BERSIH (1x)</span>
               </div>
@@ -1671,20 +2082,78 @@
               >
             </div>
           {/if}
+
+          {#if activePreviewTitleCard}
+            <div class="pres-clip-title-card">
+              <div class="pctc-top-bar">
+                <span class="pctc-match"
+                  >{activePreviewTitleCard.matchTitle.toUpperCase()}</span
+                >
+                <div class="pctc-countdown">
+                  <span
+                    >KARTU JUDUL · {Math.max(
+                      0,
+                      activePreviewTitleCard.remainingSec,
+                    ).toFixed(1)}s</span
+                  >
+                  <button
+                    type="button"
+                    class="pctc-skip"
+                    onclick={skipPreviewTitleCard}
+                  >
+                    Lewati
+                  </button>
+                </div>
+              </div>
+              <div class="pctc-pill-row">
+                <span
+                  class="pctc-cat"
+                  style="background-color: {activePreviewTitleCard.categoryColor};"
+                >
+                  {activePreviewTitleCard.category.toUpperCase()}
+                </span>
+                <span class="pctc-clock">{activePreviewTitleCard.timeLabel}</span>
+              </div>
+              <div class="pctc-title">{activePreviewTitleCard.clipTitle}</div>
+              {#if activePreviewTitleCard.playerLabel || activePreviewTitleCard.labels.length > 0}
+                <div class="pctc-footer">
+                  {[
+                    activePreviewTitleCard.playerLabel,
+                    ...activePreviewTitleCard.labels.slice(0, 4),
+                  ]
+                    .filter(Boolean)
+                    .join("  •  ")}
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
 
         <div class="pres-controls">
           <button
             class="btn-pres-play"
             onclick={() => {
-              if (isPreviewFreezing) {
+              if (activePreviewTitleCard) {
+                skipPreviewTitleCard();
+              } else if (isPreviewFreezing) {
                 resumePreviewFromFreeze();
-              } else if (isPlayingPresentation && presentationVideoEl) {
-                presentationVideoEl.pause();
+              } else if (isPlayingPresentation) {
+                if (presentationVideoEl) presentationVideoEl.pause();
                 previewVoiceAudio?.pause();
+                if (previewSlideAdvanceTimer) {
+                  clearTimeout(previewSlideAdvanceTimer);
+                  previewSlideAdvanceTimer = null;
+                }
                 isPlayingPresentation = false;
-              } else {
+              } else if (
+                previewSource === "deck" &&
+                activeDeck.slides.length > 0
+              ) {
+                playDeckSlide(selectedDeckSlideIdx);
+              } else if (sortedFilteredClips.length > 0) {
                 playPresentationItem(selectedItemIndex);
+              } else if (activeDeck.slides.length > 0) {
+                playDeckSlide(0);
               }
             }}
           >
@@ -1732,7 +2201,9 @@
             </div>
 
             <span class="pres-counter">
-              {filteredClips.length} Klip Terfilter
+              {previewSource === "deck"
+                ? `${activeDeck.slides.length} Slide Presentasi`
+                : `${sortedFilteredClips.length} Klip Terfilter`}
             </span>
           </div>
         </div>
@@ -1765,7 +2236,7 @@
       </div>
 
       {#if rightPanelTab === "deck"}
-        {#if isExporting || exportProgress > 0}
+        {#if isExporting || exportProgress > 0 || exportStatusMessage.includes("dibatalkan")}
           <div class="progress-wrap deck-progress-mini">
             <div class="progress-bar-bg">
               <div
@@ -1775,7 +2246,19 @@
             </div>
             <div class="progress-meta">
               <span class="status-msg">{exportStatusMessage}</span>
-              <span class="pct-num">{exportProgress}%</span>
+              <div class="progress-meta-right">
+                <span class="pct-num">{exportProgress}%</span>
+                {#if isExporting}
+                  <button
+                    type="button"
+                    class="btn-cancel-export"
+                    disabled={isExportCancelled}
+                    onclick={handleCancelExport}
+                  >
+                    {isExportCancelled ? "Batal..." : "Batalkan"}
+                  </button>
+                {/if}
+              </div>
             </div>
           </div>
         {/if}
@@ -1833,6 +2316,45 @@
             >
               <Trash2 size={12} />
             </button>
+            {#if activeDeck.slides.length > 1}
+              <div class="sort-dd-anchor">
+                <button
+                  type="button"
+                  class="deck-icon-btn"
+                  class:active={openSortMenu === "deck"}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    openSortMenu = openSortMenu === "deck" ? null : "deck";
+                  }}
+                  title="Urutkan klip di daftar presentasi"
+                  aria-label="Urutkan presentasi"
+                >
+                  <ArrowUpDown size={12} />
+                </button>
+                {#if openSortMenu === "deck"}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <div
+                    class="sort-dd-menu"
+                    role="menu"
+                    tabindex="-1"
+                    onclick={(e) => e.stopPropagation()}
+                  >
+                    {#each CLIP_SORT_OPTIONS as opt (opt.id)}
+                      <button
+                        type="button"
+                        class="sort-dd-item"
+                        onclick={() => {
+                          projectStore.sortActiveDeckSlides(opt.id);
+                          openSortMenu = null;
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </div>
 
           {#if deckFormMode === "create" || deckFormMode === "rename"}
@@ -1881,24 +2403,48 @@
             </div>
           {/if}
 
-          <label class="deck-title-card-toggle">
-            <div class="dtct-text">
-              <strong>Kartu judul sebelum tiap klip (2 detik)</strong>
-              <span
-                >Pertandingan, menit, dan tag tampil 2 detik sebelum klip
-                diputar.</span
-              >
-            </div>
-            <input
-              type="checkbox"
-              checked={activeDeck.showTitleCardBeforeClip}
-              onchange={(e) =>
-                projectStore.setActiveDeckTitleCard(
-                  e.currentTarget.checked,
-                  activeDeck.titleCardDurationSec || 2,
-                )}
-            />
-          </label>
+          <div class="deck-title-card-toggle">
+            <label class="dtct-top">
+              <div class="dtct-text">
+                <strong
+                  >Kartu judul sebelum tiap klip ({activeDeck.titleCardDurationSec ||
+                    2} detik)</strong
+                >
+                <span
+                  >Pertandingan, menit, dan tag tampil {activeDeck.titleCardDurationSec ||
+                    2} detik sebelum klip diputar.</span
+                >
+              </div>
+              <input
+                type="checkbox"
+                checked={activeDeck.showTitleCardBeforeClip}
+                onchange={(e) =>
+                  projectStore.setActiveDeckTitleCard(
+                    e.currentTarget.checked,
+                    activeDeck.titleCardDurationSec || 2,
+                  )}
+              />
+            </label>
+            {#if activeDeck.showTitleCardBeforeClip}
+              <div class="dtct-dur-row">
+                <span class="dtct-dur-lbl">Durasi kartu:</span>
+                <div class="dtct-dur-pills">
+                  {#each [1.5, 2, 3] as sec}
+                    <button
+                      type="button"
+                      class="dtct-dur-pill"
+                      class:active={(activeDeck.titleCardDurationSec || 2) ===
+                        sec}
+                      onclick={() =>
+                        projectStore.setActiveDeckTitleCard(true, sec)}
+                    >
+                      {sec}s
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
 
           <div class="deck-slides-list">
             {#if activeDeck.slides.length === 0}
@@ -1906,12 +2452,38 @@
                 Keranjang presentasi masih kosong. Klik <strong
                   >Ke Presentasi</strong
                 >
-                di kiri, atau gunakan seluruh {filteredClips.length} klip terfilter
-                saat ekspor.
+                di kiri, atau gunakan seluruh {sortedFilteredClips.length} klip
+                terfilter saat ekspor.
               </div>
             {:else}
               {#each activeDeck.slides as slide, idx (slide.id)}
-                <div class="deck-slide-row">
+                {#if activeDeck.showTitleCardBeforeClip && slide.kind === "clip" && !slide.id.startsWith("extvid-")}
+                  <button
+                    type="button"
+                    class="deck-auto-title-row"
+                    onclick={() => playDeckSlide(idx, true)}
+                    title="Klik untuk preview kartu judul + klip ini"
+                  >
+                    <span class="dat-badge"
+                      >JUDUL · {activeDeck.titleCardDurationSec || 2}s</span
+                    >
+                    <span class="dat-info">
+                      {slide.tag.category} · {fmtClipClock(slide.tag.startTime)} · {slide.matchTitle ||
+                        projectStore.videoTitle}
+                    </span>
+                  </button>
+                {/if}
+                <div
+                  class="deck-slide-row"
+                  class:active-row={previewSource === "deck" &&
+                    selectedDeckSlideIdx === idx}
+                  onclick={() => playDeckSlide(idx)}
+                  role="button"
+                  tabindex="0"
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") playDeckSlide(idx);
+                  }}
+                >
                   <span class="deck-kind-badge kind-{slide.kind}">
                     {slide.kind === "title"
                       ? "JUDUL"
@@ -1921,14 +2493,18 @@
                           ? "VIDEO"
                           : "KLIP"}
                   </span>
-                  <span class="deck-slide-title">{slide.title}</span>
+                  <span class="deck-slide-title" title={slide.title}
+                    >{slide.title}</span
+                  >
                   {#if slide.kind === "clip" && !slide.id.startsWith("extvid-")}
                     <button
                       type="button"
                       class="btn-tel-toggle"
                       class:active={slide.showTelestration !== false}
-                      onclick={() =>
-                        projectStore.toggleActiveDeckClipTelestration(slide.id)}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        projectStore.toggleActiveDeckClipTelestration(slide.id);
+                      }}
                       title="Toggle Telestrasi untuk klip ini"
                     >
                       <Sparkles size={10} />
@@ -1938,7 +2514,10 @@
                     type="button"
                     class="btn-order"
                     disabled={idx === 0}
-                    onclick={() => projectStore.moveActiveDeckSlide(idx, -1)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      projectStore.moveActiveDeckSlide(idx, -1);
+                    }}
                     title="Naikkan"
                   >
                     <MoveUp size={11} />
@@ -1947,7 +2526,10 @@
                     type="button"
                     class="btn-order"
                     disabled={idx === activeDeck.slides.length - 1}
-                    onclick={() => projectStore.moveActiveDeckSlide(idx, 1)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      projectStore.moveActiveDeckSlide(idx, 1);
+                    }}
                     title="Turunkan"
                   >
                     <MoveDown size={11} />
@@ -1955,7 +2537,10 @@
                   <button
                     type="button"
                     class="btn-del"
-                    onclick={() => projectStore.removeActiveDeckSlide(slide.id)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      projectStore.removeActiveDeckSlide(slide.id);
+                    }}
                     title="Hapus dari presentasi"
                   >
                     <Trash2 size={11} />
@@ -2150,6 +2735,13 @@
               <div class="res-buttons">
                 <button
                   class="btn-res"
+                  class:active={outputResolution === "2160p"}
+                  onclick={() => (outputResolution = "2160p")}
+                >
+                  4K (2160p)
+                </button>
+                <button
+                  class="btn-res"
                   class:active={outputResolution === "1080p"}
                   onclick={() => (outputResolution = "1080p")}
                 >
@@ -2212,7 +2804,7 @@
               </div>
             </div>
 
-            {#if filteredClips.length > 0}
+            {#if sortedFilteredClips.length > 0}
               <div class="res-row">
                 <span class="res-title"
                   >Estimasi Ukuran ({totalEstimatedDurationSec.toFixed(0)} dtk):</span
@@ -2296,7 +2888,7 @@
           </div>
 
           <!-- PROGRESS & STATUS -->
-          {#if isExporting || exportProgress > 0}
+          {#if isExporting || exportProgress > 0 || exportStatusMessage.includes("dibatalkan")}
             <div class="progress-wrap">
               <div class="progress-bar-bg">
                 <div
@@ -2306,7 +2898,19 @@
               </div>
               <div class="progress-meta">
                 <span class="status-msg">{exportStatusMessage}</span>
-                <span class="pct-num">{exportProgress}%</span>
+                <div class="progress-meta-right">
+                  <span class="pct-num">{exportProgress}%</span>
+                  {#if isExporting}
+                    <button
+                      type="button"
+                      class="btn-cancel-export"
+                      disabled={isExportCancelled}
+                      onclick={handleCancelExport}
+                    >
+                      {isExportCancelled ? "Batal..." : "Batalkan"}
+                    </button>
+                  {/if}
+                </div>
               </div>
             </div>
           {/if}
@@ -3218,6 +3822,8 @@
 
   .res-buttons {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 6px;
   }
 
@@ -3266,11 +3872,45 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     font-size: 10px;
+  }
+
+  .progress-meta-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .btn-cancel-export {
+    background: rgba(220, 38, 38, 0.2);
+    border: 1px solid rgba(239, 68, 68, 0.65);
+    color: #fca5a5;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .btn-cancel-export:hover:not(:disabled) {
+    background: #dc2626;
+    color: #ffffff;
+  }
+
+  .btn-cancel-export:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .status-msg {
     color: #94a3b8;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .pct-num {
@@ -3559,13 +4199,20 @@
 
   .deck-title-card-toggle {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
     background: #07101f;
     border: 1px solid #1a355d;
     border-radius: 8px;
     padding: 8px 10px;
+  }
+
+  .dtct-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     cursor: pointer;
   }
 
@@ -3575,6 +4222,44 @@
     height: 16px;
     flex-shrink: 0;
     cursor: pointer;
+  }
+
+  .dtct-dur-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(30, 59, 104, 0.55);
+  }
+
+  .dtct-dur-lbl {
+    font-size: 10px;
+    font-weight: 600;
+    color: #94a3b8;
+  }
+
+  .dtct-dur-pills {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .dtct-dur-pill {
+    background: #0b172a;
+    border: 1px solid #1e3b68;
+    color: #93c5fd;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .dtct-dur-pill.active {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
   }
 
   .dtct-text {
@@ -3612,6 +4297,46 @@
     line-height: 1.45;
   }
 
+  .deck-auto-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    text-align: left;
+    background: rgba(14, 116, 144, 0.14);
+    border: 1px dashed rgba(56, 189, 248, 0.4);
+    border-radius: 5px;
+    padding: 3px 6px;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+
+  .deck-auto-title-row:hover {
+    background: rgba(14, 116, 144, 0.28);
+  }
+
+  .dat-badge {
+    font-size: 8px;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: #0e7490;
+    color: #e0f2fe;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .dat-info {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 9.5px;
+    font-weight: 600;
+    color: #7dd3fc;
+  }
+
   .deck-slide-row {
     display: flex;
     align-items: center;
@@ -3620,6 +4345,19 @@
     border: 1px solid #183259;
     border-radius: 5px;
     padding: 4px 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .deck-slide-row:hover {
+    border-color: #2563eb;
+    background: #102442;
+  }
+
+  .deck-slide-row.active-row {
+    border-color: #38bdf8;
+    background: linear-gradient(90deg, #102e5c, #091529);
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.18);
   }
 
   .deck-kind-badge {
@@ -3717,5 +4455,261 @@
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
+  }
+
+  /* SORT DROPDOWNS */
+  .sort-dd-anchor {
+    position: relative;
+  }
+
+  .sort-dd-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    background: #0b172a;
+    border: 1px solid #1e3b68;
+    color: #93c5fd;
+    padding: 4px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  .sort-dd-btn:hover,
+  .sort-dd-btn.active {
+    border-color: #38bdf8;
+    color: #ffffff;
+    background: #12294a;
+  }
+
+  .sort-dd-menu {
+    position: absolute;
+    top: calc(100% + 5px);
+    right: 0;
+    z-index: 340;
+    min-width: 196px;
+    background: #091322;
+    border: 1px solid #1e4570;
+    border-radius: 8px;
+    padding: 4px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sort-dd-menu.left-align {
+    right: auto;
+    left: -46px;
+  }
+
+  .sort-dd-item {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: #cbd5e1;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 6px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  .sort-dd-item:hover {
+    background: #12284a;
+    color: #ffffff;
+  }
+
+  .sort-dd-item.active {
+    background: rgba(2, 132, 199, 0.28);
+    color: #38bdf8;
+  }
+
+  /* LIVE WATERMARK OVERLAY IN PREVIEW */
+  .pres-wm-layer {
+    position: absolute;
+    pointer-events: none;
+    z-index: 6;
+  }
+
+  .pres-live-watermark {
+    position: absolute;
+    max-width: 110px;
+    max-height: 22%;
+    object-fit: contain;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.7));
+  }
+
+  .pres-live-watermark.pos-top-right {
+    top: 3%;
+    right: 2.5%;
+  }
+
+  .pres-live-watermark.pos-top-left {
+    top: 3%;
+    left: 2.5%;
+  }
+
+  .pres-live-watermark.pos-bottom-right {
+    bottom: 3%;
+    right: 2.5%;
+  }
+
+  .pres-live-watermark.pos-bottom-left {
+    bottom: 3%;
+    left: 2.5%;
+  }
+
+  /* CLIP TITLE CARD & NON-CLIP SLIDE PREVIEW */
+  .pres-clip-title-card {
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    background: radial-gradient(circle at 50% 25%, #0f2447 0%, #040812 90%);
+    padding: 20px 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 10px;
+    border: 2px solid rgba(56, 189, 248, 0.2);
+  }
+
+  .pctc-top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .pctc-match {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    color: #93c5fd;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pctc-countdown {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10px;
+    font-weight: 800;
+    color: #38bdf8;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    border-radius: 999px;
+    padding: 3px 8px;
+    flex-shrink: 0;
+  }
+
+  .pctc-skip {
+    background: #0284c7;
+    border: none;
+    color: #ffffff;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  .pctc-pill-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .pctc-cat {
+    font-size: 11px;
+    font-weight: 800;
+    color: #ffffff;
+    padding: 3px 10px;
+    border-radius: 6px;
+  }
+
+  .pctc-clock {
+    font-family: monospace;
+    font-size: 12px;
+    font-weight: 800;
+    color: #38bdf8;
+  }
+
+  .pctc-title {
+    font-size: clamp(18px, 2.4vw, 26px);
+    font-weight: 900;
+    color: #f8fafc;
+    line-height: 1.25;
+  }
+
+  .pctc-footer {
+    font-size: 12px;
+    font-weight: 600;
+    color: #cbd5e1;
+    margin-top: 4px;
+  }
+
+  .pres-nonclip-stage {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 10px;
+    padding: 24px;
+  }
+
+  .pres-nonclip-stage h3 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 900;
+    color: #f8fafc;
+  }
+
+  .pres-nonclip-stage p {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #93c5fd;
+  }
+
+  .pres-title-logo {
+    max-width: 64px;
+    max-height: 64px;
+    object-fit: contain;
+  }
+
+  .pres-image-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #040812;
+  }
+
+  .pres-image-stage img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+
+  .pres-img-caption {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    padding: 8px 14px;
+    background: rgba(4, 8, 18, 0.88);
+    color: #f8fafc;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
   }
 </style>

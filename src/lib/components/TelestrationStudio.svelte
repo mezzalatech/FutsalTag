@@ -3134,6 +3134,7 @@
       if (!outPath) return;
 
       isExportingClip = true;
+      await invoke("reset_ffmpeg_cancel_flag").catch(() => {});
       const effectiveStops = getEffectiveFreezeStops();
       const freezeSec =
         effectiveStops[0]?.time ||
@@ -3272,6 +3273,9 @@
               : homographyResult
             : null;
           exportNotice = `Merender frame telestrasi bergerak (${i + 1}/${totalFrames})...`;
+          if (i % 4 === 0) {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
           const pngBase64 = renderDrawingsToDataUrl(exportDrawings, 1280, 720, t, {
             videoEl,
             homographyResult: frameHomography,

@@ -130,6 +130,10 @@
   let freezeStartedAtMs = 0;
   let isReplayPass = $state(false);
   let freezeTimer: any = null;
+  let isShowingClipTitleCard = $state(false);
+  let clipTitleCardRemaining = $state(0);
+  let clipTitleCardTimer: any = null;
+  let pendingTitleCardClip: { slide: Extract<PresentationSlide, { kind: 'clip' }>; effStart: number; srcUrl: string | null } | null = null;
   let activeVoiceAudio: HTMLAudioElement | null = null;
   let voicePlayedForSlide = false;
 
@@ -392,6 +396,13 @@
       clearInterval(freezeTimer);
       freezeTimer = null;
     }
+    if (clipTitleCardTimer) {
+      clearInterval(clipTitleCardTimer);
+      clipTitleCardTimer = null;
+    }
+    pendingTitleCardClip = null;
+    isShowingClipTitleCard = false;
+    clipTitleCardRemaining = 0;
     if (activeVoiceAudio) {
       activeVoiceAudio.pause();
       activeVoiceAudio = null;
@@ -516,6 +527,48 @@
     ctx.restore();
   }
 
+  function finishClipTitleCardAndPlay() {
+    if (clipTitleCardTimer) {
+      clearInterval(clipTitleCardTimer);
+      clipTitleCardTimer = null;
+    }
+    const info = pendingTitleCardClip;
+    pendingTitleCardClip = null;
+    isShowingClipTitleCard = false;
+    clipTitleCardRemaining = 0;
+    if (!info || currentSlide?.id !== info.slide.id) return;
+
+    const liveTag = resolveLiveTag(info.slide.tag, info.slide.matchId);
+    const telOn = info.slide.showTelestration !== false && !activePresenterAngle;
+    if (videoEl) {
+      const slideSpeed = info.slide.speed ?? 1;
+      const slideMuted = Boolean(info.slide.muted);
+      const startNow = () => {
+        if (!videoEl) return;
+        videoEl.currentTime = info.effStart;
+        videoEl.playbackRate = slideSpeed;
+        videoEl.muted = slideMuted;
+        if (info.srcUrl) {
+          videoEl.play().catch(() => {});
+          isPlaying = true;
+        }
+      };
+      if (videoEl.readyState < 1) {
+        videoEl.addEventListener('loadedmetadata', startNow, { once: true });
+      } else {
+        startNow();
+      }
+    }
+    if (
+      telOn &&
+      voiceoverEnabled &&
+      liveTag.voiceoverAudioBase64 &&
+      (!autoFreezeEnabled || getEffectiveFreezeStopsForTag(liveTag).length === 0)
+    ) {
+      playSlideVoiceover(liveTag);
+    }
+  }
+
   async function loadCurrentSlideMedia(autoPlay: boolean) {
     cleanupMediaAndTimers();
     triggeredStopIds.clear();
@@ -532,6 +585,11 @@
       const liveTag = resolveLiveTag(currentSlide.tag, currentSlide.matchId);
       const telOn = currentSlide.showTelestration !== false && !activePresenterAngle;
       const srcUrl = activeSlideVideoSrc;
+      const showAutoTitleCard =
+        autoPlay &&
+        Boolean(projectStore.activeDeck?.showTitleCardBeforeClip) &&
+        !currentSlide.id.startsWith('extvid-');
+
       currentTime = effStart;
       if (videoEl) {
         const slideSpeed = currentSlide.speed ?? 1;
@@ -541,7 +599,7 @@
           videoEl.currentTime = effStart;
           videoEl.playbackRate = slideSpeed;
           videoEl.muted = slideMuted;
-          if (autoPlay && srcUrl) {
+          if (autoPlay && !showAutoTitleCard && srcUrl) {
             videoEl.play().catch(() => {});
             isPlaying = true;
           }
@@ -552,6 +610,21 @@
           startPlayback();
         }
       }
+
+      if (showAutoTitleCard) {
+        const dur = Math.max(0.5, projectStore.activeDeck?.titleCardDurationSec || 2.0);
+        pendingTitleCardClip = { slide: currentSlide, effStart, srcUrl };
+        isShowingClipTitleCard = true;
+        clipTitleCardRemaining = dur;
+        clipTitleCardTimer = setInterval(() => {
+          clipTitleCardRemaining -= 0.1;
+          if (clipTitleCardRemaining <= 0) {
+            finishClipTitleCardAndPlay();
+          }
+        }, 100);
+        return;
+      }
+
       if (
         telOn &&
         voiceoverEnabled &&
@@ -608,6 +681,10 @@
   }
 
   function togglePlayPause() {
+    if (isShowingClipTitleCard) {
+      finishClipTitleCardAndPlay();
+      return;
+    }
     if (!videoEl || currentSlide?.kind !== 'clip') return;
     if (isFreezing) {
       resumeFromFreeze();
@@ -1130,8 +1207,13 @@
     {/if}
 
     <div class="stage-viewport" bind:this={stageBoxEl}>
-      {#if projectStore.clubLogoDataUrl}
-        <img src={projectStore.clubLogoDataUrl} alt="Logo Klub" class="club-watermark" />
+      {#if projectStore.clubLogoDataUrl && projectStore.watermarkConfig.enabled && !isShowingClipTitleCard}
+        <img
+          src={projectStore.clubLogoDataUrl}
+          alt="Logo Klub"
+          class="club-watermark pos-{projectStore.watermarkConfig.position}"
+          style="opacity: {projectStore.watermarkConfig.opacity}; width: {Math.round(Math.max(0.04, Math.min(0.25, projectStore.watermarkConfig.scaleRatio)) * 100)}%;"
+        />
       {/if}
 
       {#if !currentSlide}
@@ -1237,7 +1319,28 @@
           <div class="slide-caption-banner">{currentSlide.caption}</div>
         {/if}
 
-        {#if isFreezing}
+        {#if isShowingClipTitleCard}
+          {@const cardTag = resolveLiveTag(currentSlide.tag, currentSlide.matchId)}
+          <div class="clip-title-card-overlay">
+            <div class="ctco-top">
+              <span class="ctco-match">{(currentSlide.matchTitle || projectStore.videoTitle).toUpperCase()}</span>
+              <div class="ctco-timer">
+                <span>KARTU JUDUL · {Math.max(0, clipTitleCardRemaining).toFixed(1)}s</span>
+                <button type="button" class="fp-resume" onclick={finishClipTitleCardAndPlay}>Lewati</button>
+              </div>
+            </div>
+            <div class="ctco-badge-row">
+              <span class="ctco-cat" style="background-color: {cardTag.color};">{cardTag.category.toUpperCase()}</span>
+              <span class="ctco-clock">{projectStore.formatMatchClock(cardTag.startTime)}</span>
+            </div>
+            <h2 class="ctco-title">{cardTag.title}</h2>
+            {#if cardTag.playerLabel || (cardTag.labels && cardTag.labels.length > 0)}
+              <p class="ctco-meta">
+                {[cardTag.playerLabel, ...(cardTag.labels ?? []).slice(0, 4).map((l) => l.name)].filter(Boolean).join('  •  ')}
+              </p>
+            {/if}
+          </div>
+        {:else if isFreezing}
           <div class="freeze-pill-hud">
             <span class="fp-dot"></span>
             <span>{activeFreezeLabel.toUpperCase()} · {Math.max(0, freezeRemaining).toFixed(1)}s</span>
@@ -1916,15 +2019,107 @@
 
   .club-watermark {
     position: absolute;
-    top: 14px;
-    right: 18px;
-    max-width: 68px;
-    max-height: 68px;
+    max-width: 110px;
+    max-height: 110px;
     object-fit: contain;
-    opacity: 0.86;
     z-index: 8;
     pointer-events: none;
     filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.7));
+  }
+
+  .club-watermark.pos-top-right {
+    top: 14px;
+    right: 18px;
+  }
+
+  .club-watermark.pos-top-left {
+    top: 14px;
+    left: 18px;
+  }
+
+  .club-watermark.pos-bottom-right {
+    bottom: 14px;
+    right: 18px;
+  }
+
+  .club-watermark.pos-bottom-left {
+    bottom: 14px;
+    left: 18px;
+  }
+
+  .clip-title-card-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    background: radial-gradient(circle at 50% 25%, #0f2447 0%, #040812 92%);
+    padding: 48px 72px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 16px;
+  }
+
+  .ctco-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .ctco-match {
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: #93c5fd;
+  }
+
+  .ctco-timer {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    font-weight: 800;
+    color: #38bdf8;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    border-radius: 999px;
+    padding: 4px 12px;
+  }
+
+  .ctco-badge-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .ctco-cat {
+    font-size: 13px;
+    font-weight: 800;
+    color: #ffffff;
+    padding: 4px 14px;
+    border-radius: 7px;
+  }
+
+  .ctco-clock {
+    font-family: monospace;
+    font-size: 15px;
+    font-weight: 800;
+    color: #38bdf8;
+  }
+
+  .ctco-title {
+    margin: 0;
+    font-size: clamp(28px, 3.6vw, 44px);
+    font-weight: 900;
+    color: #f8fafc;
+    line-height: 1.2;
+  }
+
+  .ctco-meta {
+    margin: 4px 0 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: #cbd5e1;
   }
 
   .empty-actions {

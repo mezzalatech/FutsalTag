@@ -138,20 +138,111 @@ jobs:
         run: |
           bun run check
           cargo test --manifest-path src-tauri/Cargo.toml --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dlls = Get-ChildItem -Path "src-tauri\target\debug" -Filter "*.dll" -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -notmatch '\\(x86|arm64)\\' } |
+            Where-Object {
+              $_.FullName -notmatch '\\(x86|arm64|resources)\\' -and
+              $_.Name -notmatch '(_macros|_derive|tauri_app_lib|^proc_macro|serde_repr|serde_derive|thiserror_impl|futures_macro|windows_implement|windows_interface|displaydoc|rustversion)'
+            } |
             Sort-Object { $_.FullName.Length } |
             Group-Object Name |
             ForEach-Object { $_.Group[0] }
-          $testExeDirs = Get-ChildItem -Path "src-tauri\target\debug" -Filter "tauri_app_lib-*.exe" -Recurse -ErrorAction SilentlyContinue |
-            Select-Object -ExpandProperty DirectoryName -Unique
-          foreach ($dir in $testExeDirs) {
+          $testExes = Get-ChildItem -Path "src-tauri\target\debug" -Filter "tauri_app_lib-*.exe" -Recurse -ErrorAction SilentlyContinue
+          foreach ($dir in ($testExes | Select-Object -ExpandProperty DirectoryName -Unique)) {
             foreach ($dll in $dlls) {
               Copy-Item $dll.FullName -Destination $dir -Force
               Write-Host "Staged $($dll.Name) -> $dir"
             }
           }
           cargo test --manifest-path src-tauri/Cargo.toml
+          $testCode = $LASTEXITCODE
+          if ($testCode -ne 0) {
+            Write-Host "=== Windows Test Failure Diagnostics ==="
+            Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption) Build $((Get-CimInstance Win32_OperatingSystem).BuildNumber)"
+            rustc --version
+            $exePath = ($testExes | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+            Write-Host "Inspecting PE imports for: $exePath"
+            $pyScript = @'
+          import ctypes, os, pathlib, struct, sys
+
+          exe = pathlib.Path(sys.argv[1])
+          k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+          k32.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+          k32.LoadLibraryExW.restype = ctypes.c_void_p
+          k32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+          k32.GetProcAddress.restype = ctypes.c_void_p
+          k32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
+          k32.SetDllDirectoryW(str(exe.parent))
+
+          def read_imports(path):
+              data = path.read_bytes()
+              pe = struct.unpack_from('<I', data, 0x3C)[0]
+              nsec = struct.unpack_from('<H', data, pe + 6)[0]
+              optsz = struct.unpack_from('<H', data, pe + 20)[0]
+              opt = pe + 24
+              imp_rva, _ = struct.unpack_from('<II', data, opt + 120)
+              if imp_rva == 0:
+                  return []
+              sec_off = opt + optsz
+              secs = [struct.unpack_from('<IIII', data, sec_off + i * 40 + 8) for i in range(nsec)]
+              def r2o(rva):
+                  for vs, va, rs, rp in secs:
+                      if va <= rva < va + max(vs, rs):
+                          return rp + (rva - va)
+                  return None
+              def cstr(o):
+                  return data[o:data.index(b'\x00', o)].decode('ascii', errors='replace')
+              out = []
+              off = r2o(imp_rva)
+              while True:
+                  oft, _, _, nrva, ft = struct.unpack_from('<IIIII', data, off)
+                  if oft == 0 and nrva == 0 and ft == 0:
+                      break
+                  dll = cstr(r2o(nrva))
+                  toff = r2o(oft or ft)
+                  funcs = []
+                  while True:
+                      val = struct.unpack_from('<Q', data, toff)[0]
+                      if val == 0:
+                          break
+                      if val & (1 << 63):
+                          funcs.append((True, val & 0xFFFF))
+                      else:
+                          funcs.append((False, cstr(r2o(val & 0x7FFFFFFF) + 2)))
+                      toff += 8
+                  out.append((dll, funcs))
+                  off += 20
+              return out
+
+          visited = set()
+          queue = [exe]
+          while queue:
+              cur = queue.pop(0)
+              if str(cur).lower() in visited or not cur.exists():
+                  continue
+              visited.add(str(cur).lower())
+              for dll, funcs in read_imports(cur):
+                  h = k32.LoadLibraryExW(dll, None, 0)
+                  if not h:
+                      err = ctypes.get_last_error()
+                      print(f"MISSING_DLL: {cur.name} -> {dll} (winerr={err})")
+                      continue
+                  buf = ctypes.create_unicode_buffer(520)
+                  k32.GetModuleFileNameW(h, buf, 520)
+                  resolved = buf.value
+                  missing = []
+                  for is_ord, sym in funcs:
+                      arg = ctypes.c_void_p(sym) if is_ord else sym.encode('ascii')
+                      if not k32.GetProcAddress(h, arg):
+                          missing.append(f"#{sym}" if is_ord else sym)
+                  if missing:
+                      print(f"MISSING_ENTRYPOINT: {cur.name} -> {dll} [{resolved}] missing={missing[:10]}")
+                  if not resolved.lower().startswith(r"c:\windows"):
+                      queue.append(pathlib.Path(resolved))
+          '@
+            $pyScript | python - $exePath
+            exit $testCode
+          }
 
       - name: Build ARF FutsalTag Windows Installer & Updater Bundle
         shell: pwsh

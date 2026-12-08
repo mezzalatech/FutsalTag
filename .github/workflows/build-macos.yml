@@ -137,7 +137,7 @@ jobs:
         shell: pwsh
         run: |
           bun run check
-          cargo test --manifest-path src-tauri/Cargo.toml --no-run
+          cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dlls = Get-ChildItem -Path "src-tauri\target\debug" -Filter "*.dll" -Recurse -ErrorAction SilentlyContinue |
             Where-Object {
@@ -148,23 +148,33 @@ jobs:
             Sort-Object { $_.FullName.Length } |
             Group-Object Name |
             ForEach-Object { $_.Group[0] }
-          $testExes = Get-ChildItem -Path "src-tauri\target\debug" -Filter "tauri_app_lib-*.exe" -Recurse -ErrorAction SilentlyContinue
-          foreach ($dir in ($testExes | Select-Object -ExpandProperty DirectoryName -Unique)) {
-            foreach ($dll in $dlls) {
-              Copy-Item $dll.FullName -Destination $dir -Force
-              Write-Host "Staged $($dll.Name) -> $dir"
-            }
+          $testExe = Get-ChildItem -Path "src-tauri\target\debug" -Filter "tauri_app_lib-*.exe" -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $testExe) { throw "Unit test executable tauri_app_lib-*.exe not found." }
+          $exePath = $testExe.FullName
+          $exeDir = $testExe.DirectoryName
+          foreach ($dll in $dlls) {
+            Copy-Item $dll.FullName -Destination $exeDir -Force
+            Write-Host "Staged $($dll.Name) -> $exeDir"
           }
-          cargo test --manifest-path src-tauri/Cargo.toml
+          $mt = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $mt) { throw "x64 mt.exe not found under Windows Kits 10." }
+          $manifestPath = Join-Path $env:RUNNER_TEMP "common-controls-v6.manifest"
+          $manifestXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" /></dependentAssembly></dependency></assembly>'
+          Set-Content -Path $manifestPath -Value $manifestXml -Encoding UTF8
+          & $mt.FullName -nologo -manifest $manifestPath -outputresource:"$exePath;#1"
+          if ($LASTEXITCODE -ne 0) { throw "mt.exe failed to embed Common Controls v6 manifest (exit $LASTEXITCODE)." }
+          Write-Host "Embedded Common Controls v6 manifest -> $exePath"
+          & $exePath
           $testCode = $LASTEXITCODE
           if ($testCode -ne 0) {
             Write-Host "=== Windows Test Failure Diagnostics ==="
             Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption) Build $((Get-CimInstance Win32_OperatingSystem).BuildNumber)"
             rustc --version
-            $exePath = ($testExes | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-            Write-Host "Direct run --list on: $exePath"
-            & $exePath --list
-            Write-Host ("Direct run exit code: {0} (0x{0:X8})" -f $LASTEXITCODE)
+            Write-Host ("Direct run exit code: {0} (0x{0:X8})" -f $testCode)
             $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($cdb) {
               $exeName = [System.IO.Path]::GetFileName($exePath)
@@ -174,7 +184,7 @@ jobs:
               try {
                 Write-Host "Running cdb with FLG_SHOW_LDR_SNAPS on $exeName..."
                 $cdbOut = & $cdb.FullName -g -G -o -c "g; q" $exePath --list 2>&1
-                $cdbOut | Where-Object { $_ -match 'ERROR|FAIL|could not|not be located|Unable|0xc0000139|c0000139|LdrpReport' } | Select-Object -First 40
+                $cdbOut | Where-Object { $_ -notmatch 'LdrpFindDllActivationContext' -and $_ -match 'ERROR|WARNING|FAIL|could not|not be located|Unable|0xc0000139|c0000139|LdrpSnap' } | Select-Object -First 60
                 Write-Host "--- cdb tail ---"
                 $cdbOut | Select-Object -Last 60
               } finally {

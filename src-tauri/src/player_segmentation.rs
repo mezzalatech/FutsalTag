@@ -9,7 +9,7 @@ use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 const SEG_MODEL_NAME: &str = "u2netp.onnx";
 static SEG_SESSION_CACHE: OnceLock<Mutex<Option<(PathBuf, Session, u32, u32)>>> = OnceLock::new();
@@ -119,6 +119,36 @@ fn compute_tight_bounds(obj: &DetectedObject) -> (f32, f32, f32, f32) {
     (x1, y1, x2, y2)
 }
 
+pub fn select_person_boxes_for_segmentation<'a>(
+    boxes: &'a [DetectedObject],
+    roi_boxes: Option<&[[f32; 4]]>,
+    max_people: usize,
+) -> Vec<&'a DetectedObject> {
+    let mut filtered: Vec<&'a DetectedObject> = boxes
+        .iter()
+        .filter(|b| b.class_id == 0 && b.w >= 0.004 && b.h >= 0.008)
+        .filter(|b| {
+            let Some(rois) = roi_boxes else {
+                return true;
+            };
+            if rois.is_empty() {
+                return true;
+            }
+            let bx2 = b.x + b.w;
+            let by2 = b.y + b.h;
+            rois.iter()
+                .any(|&[rx1, ry1, rx2, ry2]| b.x <= rx2 && bx2 >= rx1 && b.y <= ry2 && by2 >= ry1)
+        })
+        .collect();
+    filtered.sort_by(|a, b| {
+        b.confidence
+            .partial_cmp(&a.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    filtered.truncate(max_people);
+    filtered
+}
+
 pub fn segment_players_on_rgb_frame(
     seg_session: &mut Session,
     rgb: &[u8],
@@ -130,8 +160,40 @@ pub fn segment_players_on_rgb_frame(
     in_w: u32,
     in_h: u32,
 ) -> Result<Vec<u8>, String> {
+    let selected: Vec<&DetectedObject> = boxes.iter().filter(|b| b.class_id == 0).collect();
+    segment_selected_players_on_rgb_frame(
+        seg_session,
+        rgb,
+        frame_w,
+        frame_h,
+        &selected,
+        mask_w,
+        mask_h,
+        in_w,
+        in_h,
+    )
+}
+
+fn segment_selected_players_on_rgb_frame(
+    seg_session: &mut Session,
+    rgb: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    selected_boxes: &[&DetectedObject],
+    mask_w: u32,
+    mask_h: u32,
+    in_w: u32,
+    in_h: u32,
+) -> Result<Vec<u8>, String> {
     let mut mask = vec![0u8; (mask_w * mask_h) as usize];
-    if frame_w < 2 || frame_h < 2 || mask_w == 0 || mask_h == 0 || in_w == 0 || in_h == 0 {
+    if frame_w < 2
+        || frame_h < 2
+        || mask_w == 0
+        || mask_h == 0
+        || in_w == 0
+        || in_h == 0
+        || selected_boxes.is_empty()
+    {
         return Ok(mask);
     }
 
@@ -147,7 +209,10 @@ pub fn segment_players_on_rgb_frame(
     let fw_max = (frame_w - 1) as f32;
     let fh_max = (frame_h - 1) as f32;
 
-    for obj in boxes.iter().filter(|b| b.class_id == 0) {
+    for &obj in selected_boxes {
+        if obj.class_id != 0 {
+            continue;
+        }
         let bx = obj.x * fw_f;
         let by = obj.y * fh_f;
         let bw = obj.w * fw_f;
@@ -430,9 +495,19 @@ pub async fn segment_players_range_onnx(
     start_sec: f64,
     end_sec: f64,
     fps: Option<f64>,
+    roi_boxes: Option<Vec<[f32; 4]>>,
+    max_players: Option<usize>,
 ) -> Result<Vec<PlayerSilhouetteMaskDto>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        segment_players_range_onnx_blocking(app, input_path, start_sec, end_sec, fps)
+        segment_players_range_onnx_blocking(
+            app,
+            input_path,
+            start_sec,
+            end_sec,
+            fps,
+            roi_boxes,
+            max_players,
+        )
     })
     .await
     .map_err(|e| format!("AI worker terhenti: {}", e))?
@@ -444,7 +519,12 @@ fn segment_players_range_onnx_blocking(
     start_sec: f64,
     end_sec: f64,
     fps: Option<f64>,
+    roi_boxes: Option<Vec<[f32; 4]>>,
+    max_players: Option<usize>,
 ) -> Result<Vec<PlayerSilhouetteMaskDto>, String> {
+    if ffmpeg::is_export_cancelled() {
+        return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+    }
     let yolox_path = resolve_yolox_model_path(Some(&app))
         .ok_or_else(|| "Model YOLOX tidak ditemukan.".to_string())?;
     let seg_path = resolve_seg_model_path(Some(&app))
@@ -454,7 +534,8 @@ fn segment_players_range_onnx_blocking(
     let frame_h = 720u32;
     let mask_w = 480u32;
     let mask_h = 270u32;
-    let sample_fps = fps.unwrap_or(8.0).clamp(1.0, 15.0);
+    let sample_fps = fps.unwrap_or(6.0).clamp(1.0, 8.0);
+    let cap_players = max_players.unwrap_or(12).clamp(1, 30);
 
     let frames = ffmpeg::extract_rgb_frames(
         &input_path,
@@ -468,6 +549,9 @@ fn segment_players_range_onnx_blocking(
     let mut frame_boxes: Vec<(f64, Vec<DetectedObject>)> = Vec::with_capacity(frames.len());
     with_yolox_session(&yolox_path, |session, in_w, in_h| {
         for (t, rgb) in &frames {
+            if ffmpeg::is_export_cancelled() {
+                return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+            }
             let boxes = detect_rgb_frame_with_thresh(
                 session, rgb, frame_w, frame_h, in_w, in_h, 0.22, 0.20,
             )?;
@@ -476,17 +560,23 @@ fn segment_players_range_onnx_blocking(
         Ok(())
     })?;
 
+    let roi_slice = roi_boxes.as_deref();
     with_seg_session(&seg_path, |seg_session, seg_w, seg_h| {
         let mut out = Vec::with_capacity(frames.len());
+        let total = frames.len();
         for (idx, (_, rgb)) in frames.iter().enumerate() {
+            if ffmpeg::is_export_cancelled() {
+                return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+            }
             let (t, boxes) = &frame_boxes[idx];
-            let player_count = boxes.iter().filter(|b| b.class_id == 0).count();
-            let alpha = segment_players_on_rgb_frame(
+            let selected = select_person_boxes_for_segmentation(boxes, roi_slice, cap_players);
+            let player_count = selected.len();
+            let alpha = segment_selected_players_on_rgb_frame(
                 seg_session,
                 rgb,
                 frame_w,
                 frame_h,
-                boxes,
+                &selected,
                 mask_w,
                 mask_h,
                 seg_w,
@@ -500,6 +590,10 @@ fn segment_players_range_onnx_blocking(
                 player_count,
                 boxes: boxes.clone(),
             });
+            let _ = app.emit(
+                "seg-progress",
+                serde_json::json!({ "current": idx + 1, "total": total }),
+            );
         }
         Ok(out)
     })
@@ -622,5 +716,32 @@ mod tests {
             }
         }
         assert!(glossy_checked, "Harus ada titik lantai mengilap di luar bounding box pemain");
+    }
+
+    #[test]
+    fn test_select_person_boxes_filters_roi_and_caps_count() {
+        let mk = |x: f32, y: f32, conf: f32, class_id: i32| DetectedObject {
+            x,
+            y,
+            w: 0.05,
+            h: 0.12,
+            foot_x: x + 0.025,
+            foot_y: y + 0.12,
+            confidence: conf,
+            class_id,
+            label: "Pemain".to_string(),
+        };
+        let boxes = vec![
+            mk(0.10, 0.40, 0.95, 0), // outside ROI
+            mk(0.42, 0.45, 0.65, 0), // inside ROI
+            mk(0.45, 0.48, 0.90, 0), // inside ROI (highest conf inside ROI)
+            mk(0.47, 0.46, 0.80, 0), // inside ROI
+            mk(0.44, 0.47, 0.99, 1), // non-person class_id
+        ];
+        let rois = [[0.38f32, 0.38f32, 0.58f32, 0.66f32]];
+        let picked = select_person_boxes_for_segmentation(&boxes, Some(&rois), 2);
+        assert_eq!(picked.len(), 2);
+        assert!((picked[0].confidence - 0.90).abs() < 1e-6);
+        assert!((picked[1].confidence - 0.80).abs() < 1e-6);
     }
 }

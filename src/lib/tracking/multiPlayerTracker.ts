@@ -142,14 +142,10 @@ export async function detectPlayersInFrameOnnx(
   if (!inputPath || (!inputPath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(inputPath))) {
     return [];
   }
-  try {
-    return await invoke<DetectedPlayerBox[]>('detect_players_in_frame_onnx', {
-      inputPath,
-      timeSec: Math.max(0, timeSec),
-    });
-  } catch {
-    return [];
-  }
+  return await invoke<DetectedPlayerBox[]>('detect_players_in_frame_onnx', {
+    inputPath,
+    timeSec: Math.max(0, timeSec),
+  });
 }
 
 export interface SinglePlayerTrackResult {
@@ -389,7 +385,9 @@ export async function segmentPlayersRangeOnnx(
   inputPath: string | null,
   startSec: number,
   endSec: number,
-  fps: number = 8
+  fps: number = 6,
+  roiBoxes?: [number, number, number, number][],
+  maxPlayers?: number
 ): Promise<PlayerSilhouetteMask[]> {
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
     return [];
@@ -403,6 +401,8 @@ export async function segmentPlayersRangeOnnx(
       startSec: Math.max(0, startSec),
       endSec: Math.max(startSec + 0.3, endSec),
       fps,
+      roiBoxes: roiBoxes && roiBoxes.length > 0 ? roiBoxes : null,
+      maxPlayers: maxPlayers ?? 12,
     });
     return list.map((dto) => ({
       time: dto.time,
@@ -412,7 +412,10 @@ export async function segmentPlayersRangeOnnx(
       playerCount: dto.player_count,
       boxes: dto.boxes,
     }));
-  } catch {
+  } catch (err) {
+    if (String(err).toLowerCase().includes('dibatalkan')) {
+      throw err;
+    }
     return [];
   }
 }

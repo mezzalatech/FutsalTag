@@ -58,7 +58,7 @@ pub fn resolve_whisper_cli_path(app: Option<&tauri::AppHandle>) -> Option<PathBu
                     name.to_string(),
                 ] {
                     let p = res_dir.join(rel);
-                    if p.exists() {
+                    if ffmpeg::is_runnable_bin(&p, "--help") {
                         return Some(p);
                     }
                 }
@@ -74,7 +74,7 @@ pub fn resolve_whisper_cli_path(app: Option<&tauri::AppHandle>) -> Option<PathBu
                     dir.join("whisper").join(name),
                     dir.join("whisper-macos").join(name),
                 ] {
-                    if p.exists() {
+                    if ffmpeg::is_runnable_bin(&p, "--help") {
                         return Some(p);
                     }
                 }
@@ -86,7 +86,7 @@ pub fn resolve_whisper_cli_path(app: Option<&tauri::AppHandle>) -> Option<PathBu
                         mac_res.join("resources").join("whisper").join(name),
                         mac_res.join("whisper").join(name),
                     ] {
-                        if p.exists() {
+                        if ffmpeg::is_runnable_bin(&p, "--help") {
                             return Some(p);
                         }
                     }
@@ -104,7 +104,7 @@ pub fn resolve_whisper_cli_path(app: Option<&tauri::AppHandle>) -> Option<PathBu
             PathBuf::from(format!("src-tauri/resources/whisper/{}", name)),
             PathBuf::from(format!("resources/whisper/{}", name)),
         ] {
-            if p.exists() {
+            if ffmpeg::is_runnable_bin(&p, "--help") {
                 return Some(p);
             }
         }
@@ -114,7 +114,7 @@ pub fn resolve_whisper_cli_path(app: Option<&tauri::AppHandle>) -> Option<PathBu
         for name in &bin_names {
             for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
                 let p = Path::new(prefix).join(name);
-                if p.exists() {
+                if ffmpeg::is_runnable_bin(&p, "--help") {
                     return Some(p);
                 }
             }

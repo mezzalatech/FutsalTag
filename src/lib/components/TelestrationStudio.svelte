@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { getHeaderSlotContext } from "$lib/utils/headerSlot";
   import {
     projectStore,
@@ -344,6 +345,7 @@
 
   // Pilar 1: Direct Video Export State
   let isExportingClip = $state(false);
+  let isCancellingExport = $state(false);
   let exportNotice = $state<string | null>(null);
 
   // Broadcast Freeze-Frame Preview HUD State
@@ -722,6 +724,7 @@
     if (videoContainer && typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(() => {
         syncCanvasSize();
+        drawCanvas();
       });
       resizeObserver.observe(videoContainer);
     }
@@ -1044,14 +1047,20 @@
     return { start, end: Math.max(start + 0.2, end) };
   }
 
-  function getNewElementTimeRange(): { timeStart: number; timeEnd: number } {
+  function getNewElementTimeRange(fullClip: boolean = false): {
+    timeStart: number;
+    timeEnd: number;
+  } {
     if (activeClip) {
       const end = Math.max(activeClip.startTime + 0.2, activeClip.endTime);
+      if (fullClip) {
+        return { timeStart: activeClip.startTime, timeEnd: end };
+      }
       // Floor to 0.01s so timeStart never rounds ahead of currentTime when paused
       const flooredNow = Math.floor(currentTime * 100) / 100;
       const start = Math.max(
         activeClip.startTime,
-        Math.min(end - 0.2, Number(flooredNow.toFixed(2))),
+        Math.min(end - 0.2, currentTime, Number(flooredNow.toFixed(2))),
       );
       return { timeStart: start, timeEnd: end };
     }
@@ -1102,6 +1111,23 @@
   function resetElementLifespan(id: string) {
     const { start, end } = getEffectiveClipRange();
     updateElementLifespan(id, start, end);
+  }
+
+  function selectElementAndSeek(id: string) {
+    selectedElementId = id;
+    rightPanelTab = "elements";
+    const el = drawings.find((d) => d.id === id);
+    if (el && !isElementVisibleAtTime(el, currentTime)) {
+      const clipS = activeClip ? activeClip.startTime : 0;
+      const clipE = activeClip ? activeClip.endTime : duration;
+      const s = typeof el.timeStart === "number" ? el.timeStart : clipS;
+      const e = typeof el.timeEnd === "number" ? el.timeEnd : clipE;
+      const span = e - s;
+      const target = span > 0.06 ? Math.min(e - 0.01, s + 0.02) : s;
+      currentTime = target;
+      if (videoEl) videoEl.currentTime = target;
+    }
+    drawCanvas();
   }
 
   function setSelectedElementInAtPlayhead() {
@@ -1470,6 +1496,7 @@
     inProgressDrawing = null;
     draftCursorPt = null;
     isTwoPointClickArmed = false;
+    drawCanvas();
 
     if (
       created.type === "player-link" ||
@@ -1656,7 +1683,7 @@
             ? [{ time: pinTime, x: anchor.x, y: anchor.y }]
             : undefined,
           isTracking: shouldTrackNow,
-          ...getNewElementTimeRange(),
+          ...getNewElementTimeRange(shouldTrackNow && trackDirection === "both"),
           isChromaFloor: isFloorBlend || isFloorElType(activeTool),
           animationStyle: "none",
           label:
@@ -1670,7 +1697,9 @@
         drawings = [...drawings, newEl];
         selectedElementId = newEl.id;
         rightPanelTab = "elements";
+        isPlayerPickMode = false;
         hoveredPlayerBoxIdx = null;
+        drawCanvas();
         if (shouldTrackNow) {
           trackElementBidirectional(newEl, currentTime, hit?.box);
         }
@@ -2521,6 +2550,7 @@
         target.isTracking = true;
         upsertManualPin(target, clampedAnchor, currentAnchor);
         drawings = [...drawings];
+        drawCanvas();
         lastTrackDiagnostics = diagSummary;
         exportNotice = onnxErr
           ? `Peringatan ONNX (${onnxErr}) — memakai ${diagSummary}`
@@ -2799,6 +2829,9 @@
           "Tidak ada bounding box terdeteksi di frame ini (Chroma HSV tetap aktif).";
       }
       setTimeout(() => (exportNotice = null), 3500);
+    } catch (err: any) {
+      exportNotice = `Gagal mendeteksi pemain: ${err?.message || err}`;
+      setTimeout(() => (exportNotice = null), 4500);
     } finally {
       isDetectingCutout = false;
     }
@@ -3122,6 +3155,7 @@
     }
 
     let seqDirToClean: string | null = null;
+    let unlistenSeg: (() => void) | null = null;
 
     try {
       const { save } = await import("@tauri-apps/plugin-dialog");
@@ -3134,6 +3168,7 @@
       if (!outPath) return;
 
       isExportingClip = true;
+      isCancellingExport = false;
       await invoke("reset_ffmpeg_cancel_flag").catch(() => {});
       const effectiveStops = getEffectiveFreezeStops();
       const freezeSec =
@@ -3163,17 +3198,21 @@
         (burnSubtitle && subtitleCues.length > 1) ||
         (drawings.length > 0 && effectiveStops.length === 0);
 
-      const useAiSilhouetteExport =
-        projectStore.chromaFloorConfig.enabled &&
-        (projectStore.chromaFloorConfig.mode ?? "ai-silhouette") ===
-          "ai-silhouette" &&
-        segModelAvailable;
       const exportDrawings = isFloorBlend
         ? drawings.map((d) => ({
             ...d,
             isChromaFloor: d.isChromaFloor ?? isFloorElType(d.type),
           }))
         : drawings;
+      const floorElements = exportDrawings.filter(
+        (d) => d.isChromaFloor ?? isFloorElType(d.type),
+      );
+      const useAiSilhouetteExport =
+        projectStore.chromaFloorConfig.enabled &&
+        (projectStore.chromaFloorConfig.mode ?? "ai-silhouette") ===
+          "ai-silhouette" &&
+        segModelAvailable &&
+        floorElements.length > 0;
 
       if (needsAnimatedExport) {
         const tmpRoot = await invoke<string>("get_temp_dir");
@@ -3191,17 +3230,80 @@
         let rangeMasks: PlayerSilhouetteMask[] = [];
         let rangeBoxes: { time: number; boxes: DetectedPlayerBox[] }[] = [];
         if (useAiSilhouetteExport) {
+          let segStart = activeClip.endTime;
+          let segEnd = activeClip.startTime;
+          const floorRois: [number, number, number, number][] = [];
+          const pad = 0.08;
+          for (const el of floorElements) {
+            const s =
+              typeof el.timeStart === "number"
+                ? el.timeStart
+                : activeClip.startTime;
+            const e =
+              typeof el.timeEnd === "number" ? el.timeEnd : activeClip.endTime;
+            if (s < segStart) segStart = s;
+            if (e > segEnd) segEnd = e;
+
+            const pts: Point2D[] = [
+              ...(el.points ?? []),
+              ...(el.keyframes ?? []).map((k) => ({ x: k.x, y: k.y })),
+              ...Object.values(el.pointTracks ?? {})
+                .flat()
+                .map((k) => ({ x: k.x, y: k.y })),
+            ];
+            if (pts.length > 0) {
+              let minX = 1;
+              let minY = 1;
+              let maxX = 0;
+              let maxY = 0;
+              for (const pt of pts) {
+                if (pt.x < minX) minX = pt.x;
+                if (pt.y < minY) minY = pt.y;
+                if (pt.x > maxX) maxX = pt.x;
+                if (pt.y > maxY) maxY = pt.y;
+              }
+              floorRois.push([
+                Math.max(0, minX - pad),
+                Math.max(0, minY - pad),
+                Math.min(1, maxX + pad),
+                Math.min(1, maxY + pad),
+              ]);
+            }
+          }
+          segStart = Math.max(activeClip.startTime, segStart - 0.15);
+          segEnd = Math.min(activeClip.endTime, Math.max(segStart + 0.3, segEnd + 0.15));
+
           exportNotice = "Memproses AI Siluet Pemain (U2NetP ONNX)...";
-          rangeMasks = await segmentPlayersRangeOnnx(
-            projectStore.videoFilePath,
-            activeClip.startTime,
-            activeClip.endTime,
-            Math.min(12, overlayFps),
+          unlistenSeg = await listen<{ current: number; total: number }>(
+            "seg-progress",
+            (ev) => {
+              if (!isCancellingExport) {
+                exportNotice = `Memproses AI Siluet Pemain (${ev.payload.current}/${ev.payload.total} frame)...`;
+              }
+            },
           );
+          try {
+            rangeMasks = await segmentPlayersRangeOnnx(
+              projectStore.videoFilePath,
+              segStart,
+              segEnd,
+              Math.min(6, overlayFps),
+              floorRois,
+              12,
+            );
+          } finally {
+            unlistenSeg?.();
+            unlistenSeg = null;
+          }
+        }
+
+        if (isCancellingExport) {
+          throw new Error("Ekspor dibatalkan oleh pengguna.");
         }
 
         if (
           projectStore.chromaFloorConfig.enabled &&
+          floorElements.length > 0 &&
           (!useAiSilhouetteExport || rangeMasks.length === 0)
         ) {
           exportNotice =
@@ -3254,6 +3356,9 @@
           drawings.some((d) => d.type === "magnifier");
 
         for (let i = 0; i < totalFrames; i++) {
+          if (isCancellingExport) {
+            throw new Error("Ekspor dibatalkan oleh pengguna.");
+          }
           const t = Math.min(
             activeClip.endTime,
             activeClip.startTime + i / overlayFps,
@@ -3303,6 +3408,9 @@
         }[] = [];
 
         for (let si = 0; si < effectiveStops.length; si++) {
+          if (isCancellingExport) {
+            throw new Error("Ekspor dibatalkan oleh pengguna.");
+          }
           const st = effectiveStops[si];
           exportNotice = `Merender overlay jeda #${si + 1}/${effectiveStops.length}...`;
           if (needsVideoPixels && videoEl) {
@@ -3369,6 +3477,9 @@
         }[] = [];
 
         for (let si = 0; si < effectiveStops.length; si++) {
+          if (isCancellingExport) {
+            throw new Error("Ekspor dibatalkan oleh pengguna.");
+          }
           const st = effectiveStops[si];
           if (videoEl) {
             await seekVideoElementSafe(videoEl, st.time);
@@ -3446,13 +3557,23 @@
       exportNotice = `Gagal ekspor: ${err?.message || err}`;
       setTimeout(() => (exportNotice = null), 6000);
     } finally {
+      unlistenSeg?.();
+      unlistenSeg = null;
       if (seqDirToClean) {
         await invoke("cleanup_temp_dir", { dirPath: seqDirToClean }).catch(
           () => {},
         );
       }
       isExportingClip = false;
+      isCancellingExport = false;
     }
+  }
+
+  async function handleCancelDirectExport() {
+    if (!isExportingClip) return;
+    isCancellingExport = true;
+    exportNotice = "Membatalkan ekspor...";
+    await invoke("cancel_active_ffmpeg_export").catch(() => {});
   }
 </script>
 
@@ -3526,6 +3647,18 @@
       <Download size={13} />
       <span>{isExportingClip ? "Merender..." : "Ekspor MP4"}</span>
     </button>
+    {#if isExportingClip}
+      <button
+        type="button"
+        class="btn-cancel-export"
+        disabled={isCancellingExport}
+        onclick={handleCancelDirectExport}
+        title="Batalkan proses render & ekspor MP4"
+      >
+        <XCircle size={13} />
+        <span>{isCancellingExport ? "Batal..." : "Batal"}</span>
+      </button>
+    {/if}
     <button
       class="btn-save-next"
       onclick={handleSaveAndNext}
@@ -4876,11 +5009,11 @@
             class="drawing-item"
             class:selected={d.id === selectedElementId}
             class:out-of-range={!visibleNow}
-            onclick={() => (selectedElementId = d.id)}
+            onclick={() => selectElementAndSeek(d.id)}
             role="button"
             tabindex="0"
             onkeydown={(e) => {
-              if (e.key === "Enter") selectedElementId = d.id;
+              if (e.key === "Enter") selectElementAndSeek(d.id);
             }}
           >
             <div class="drawing-item-left">
@@ -5082,10 +5215,7 @@
       {selectedFreezeStopId}
       {speedSegments}
       {selectedSpeedSegmentId}
-      onSelect={(id) => {
-        selectedElementId = id;
-        rightPanelTab = "elements";
-      }}
+      onSelect={selectElementAndSeek}
       onChangeLifespan={updateElementLifespan}
       onResetLifespan={resetElementLifespan}
       onSeek={(t) => {
@@ -5381,6 +5511,33 @@
   }
 
   .btn-export-direct:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .btn-cancel-export {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(239, 68, 68, 0.22);
+    color: #fca5a5;
+    border: 1px solid rgba(239, 68, 68, 0.55);
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .btn-cancel-export:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.38);
+    color: #ffffff;
+  }
+
+  .btn-cancel-export:disabled {
     opacity: 0.6;
     cursor: not-allowed;
   }

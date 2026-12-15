@@ -196,6 +196,20 @@ impl Drop for TempCleanup {
     }
 }
 
+static FFMPEG_BIN_CACHE: OnceLock<String> = OnceLock::new();
+static FFPROBE_BIN_CACHE: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn is_runnable_bin(path: &Path, probe_arg: &str) -> bool {
+    path.exists()
+        && silent_command(&path.to_string_lossy())
+            .arg(probe_arg)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+}
+
 pub fn resolve_bin(name: &str) -> String {
     let env_key = match name {
         "ffmpeg" => Some("FUTSALTAG_FFMPEG"),
@@ -204,12 +218,21 @@ pub fn resolve_bin(name: &str) -> String {
     };
     if let Some(key) = env_key {
         if let Ok(val) = std::env::var(key) {
-            if !val.trim().is_empty() && Path::new(val.trim()).exists() {
-                return val.trim().to_string();
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && is_runnable_bin(Path::new(trimmed), "-version") {
+                return trimmed.to_string();
             }
         }
     }
 
+    match name {
+        "ffmpeg" => return FFMPEG_BIN_CACHE.get_or_init(|| resolve_bin_uncached("ffmpeg")).clone(),
+        "ffprobe" => return FFPROBE_BIN_CACHE.get_or_init(|| resolve_bin_uncached("ffprobe")).clone(),
+        _ => resolve_bin_uncached(name),
+    }
+}
+
+fn resolve_bin_uncached(name: &str) -> String {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for candidate in [
@@ -221,7 +244,7 @@ pub fn resolve_bin(name: &str) -> String {
                 dir.join("bin").join(name),
                 dir.join("bin").join(format!("{}.exe", name)),
             ] {
-                if candidate.exists() {
+                if is_runnable_bin(&candidate, "-version") {
                     return candidate.to_string_lossy().to_string();
                 }
             }
@@ -233,7 +256,7 @@ pub fn resolve_bin(name: &str) -> String {
                     mac_res.join("bin-macos").join(name),
                     mac_res.join("bin").join(name),
                 ] {
-                    if candidate.exists() {
+                    if is_runnable_bin(&candidate, "-version") {
                         return candidate.to_string_lossy().to_string();
                     }
                 }
@@ -247,14 +270,14 @@ pub fn resolve_bin(name: &str) -> String {
         manifest_res.join("bin").join(format!("{}.exe", name)),
         manifest_res.join("bin-macos").join(name),
     ] {
-        if candidate.exists() {
+        if is_runnable_bin(&candidate, "-version") {
             return candidate.to_string_lossy().to_string();
         }
     }
 
     for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         let p = Path::new(prefix).join(name);
-        if p.exists() {
+        if is_runnable_bin(&p, "-version") {
             return p.to_string_lossy().to_string();
         }
     }
@@ -262,7 +285,7 @@ pub fn resolve_bin(name: &str) -> String {
     name.to_string()
 }
 
-fn silent_command(program: &str) -> Command {
+pub(crate) fn silent_command(program: &str) -> Command {
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
@@ -359,7 +382,7 @@ pub fn set_progress_app_handle(app: tauri::AppHandle) {
     }
 }
 
-fn is_export_cancelled() -> bool {
+pub(crate) fn is_export_cancelled() -> bool {
     EXPORT_CANCELLED.load(Ordering::SeqCst)
 }
 
@@ -4004,5 +4027,19 @@ DirectShow audio devices
         let res = run_ffmpeg_with_cancel(&["-version".into()], &local_cancel);
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("dibatalkan"));
+    }
+
+    #[test]
+    fn test_resolve_bin_returns_runnable_ffmpeg_and_rejects_missing() {
+        assert!(!is_runnable_bin(
+            Path::new("/nonexistent/futsaltag_missing_bin_12345"),
+            "-version"
+        ));
+        let ffmpeg = resolve_bin("ffmpeg");
+        assert!(
+            is_runnable_bin(Path::new(&ffmpeg), "-version"),
+            "resolved ffmpeg '{}' must be runnable",
+            ffmpeg
+        );
     }
 }

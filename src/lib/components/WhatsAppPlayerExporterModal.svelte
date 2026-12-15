@@ -33,18 +33,33 @@
     projectStore.roster.map((p) => projectStore.getPlayerDisplayLabel(p))
   );
 
-  let selectedPlayer = $state('#7 Flank Kiri');
+  let selectedPlayer = $state('');
   let includeTelestrationAndVoice = $state(true);
   let isExporting = $state(false);
   let progress = $state(0);
   let statusMessage = $state('');
   let successFilePath = $state<string | null>(null);
 
-  // Clips involving selected player (normalized)
+  $effect(() => {
+    if (ROSTER.length > 0 && !ROSTER.includes(selectedPlayer)) {
+      selectedPlayer = ROSTER[0];
+    } else if (ROSTER.length === 0 && selectedPlayer) {
+      selectedPlayer = '';
+    }
+  });
+
+  // Clips involving selected player (including multi-player tags)
   let playerClips = $derived(
-    projectStore.tags.filter(
-      (t) => projectStore.normalizePlayerLabel(t.playerLabel) === selectedPlayer
-    )
+    selectedPlayer
+      ? projectStore.tags.filter((t) => {
+          const raw = t.playersInvolved?.length
+            ? t.playersInvolved
+            : t.playerLabel
+              ? [t.playerLabel]
+              : [];
+          return raw.some((p) => projectStore.normalizePlayerLabel(p) === selectedPlayer);
+        })
+      : []
   );
 
   const selectedPlayerWhatsapp = $derived.by(() => {

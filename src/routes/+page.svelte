@@ -14,7 +14,6 @@
     Film,
     LayoutGrid,
     Save,
-    Tv,
     Flame,
     MessageCircle,
     MonitorPlay,
@@ -90,7 +89,6 @@
             : "dark";
   }
 
-  let isChalkboardOpen = $state(false);
   let isHeatmapOpen = $state(false);
   let isWhatsAppOpen = $state(false);
   let isPresentationOpen = $state(false);
@@ -454,7 +452,7 @@
         <button
           type="button"
           class="btn-header-io btn-pro-menu"
-          title="Menu Alat Pro (Klub, Musim, Presentasi, Ruang Ganti, Heatmap, Paket WA)"
+          title="Menu Alat Pro (Klub, Musim, Presentasi, Heatmap, Paket WA)"
           onclick={(e) => {
             e.stopPropagation();
             isStageMenuOpen = false;
@@ -592,20 +590,6 @@
         <div class="pro-item-text">
           <div class="pro-item-title">Presenter Layar Penuh</div>
           <div class="pro-item-sub">Mode briefing TV &amp; proyektor</div>
-        </div>
-      </button>
-      <button
-        type="button"
-        class="pd-item pro-tool-item"
-        onclick={() => {
-          isProMenuOpen = false;
-          isChalkboardOpen = true;
-        }}
-      >
-        <Tv size={14} class="pt-cyan" />
-        <div class="pro-item-text">
-          <div class="pro-item-title">Ruang Ganti Chalkboard</div>
-          <div class="pro-item-sub">Layar sentuh &amp; telestrasi kilat</div>
         </div>
       </button>
       <button
@@ -770,15 +754,6 @@
   </main>
 
   <!-- MODAL DIALOGS FOR KILLER FEATURES (LAZY-LOADED) -->
-  {#if isChalkboardOpen}
-    {#await import("$lib/components/LockerRoomChalkboardModal.svelte") then { default: LockerRoomChalkboardModal }}
-      <LockerRoomChalkboardModal
-        isOpen={isChalkboardOpen}
-        onClose={() => (isChalkboardOpen = false)}
-      />
-    {/await}
-  {/if}
-
   {#if isHeatmapOpen}
     {#await import("$lib/components/FutsalHeatmapModal.svelte") then { default: FutsalHeatmapModal }}
       <FutsalHeatmapModal
@@ -1184,7 +1159,6 @@
   :global(.pt-sky) { color: #38bdf8; flex-shrink: 0; }
   :global(.pt-amber) { color: #fbbf24; flex-shrink: 0; }
   :global(.pt-purple) { color: #c084fc; flex-shrink: 0; }
-  :global(.pt-cyan) { color: #22d3ee; flex-shrink: 0; }
   :global(.pt-orange) { color: #fb923c; flex-shrink: 0; }
   :global(.pt-emerald) { color: #34d399; flex-shrink: 0; }
 

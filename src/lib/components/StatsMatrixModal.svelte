@@ -416,32 +416,6 @@
     });
   });
 
-  const playerMinutesSecMap = $derived.by(() => {
-    const map = new Map<string, number>();
-    const matchEnd = Math.max(
-      projectStore.duration || 0,
-      ...tags.map((t) => t.endTime),
-      ...projectStore.substitutions.map((s) => s.atTime),
-      1
-    );
-    const pts = Array.from(
-      new Set([0, matchEnd, ...projectStore.substitutions.map((s) => Math.max(0, Math.min(matchEnd, s.atTime)))])
-    ).sort((a, b) => a - b);
-
-    for (let i = 0; i < pts.length - 1; i++) {
-      const dur = pts[i + 1] - pts[i];
-      if (dur <= 0.05) continue;
-      const lineup = projectStore.getActiveLineupIdsAt((pts[i] + pts[i + 1]) / 2);
-      for (const pid of lineup) {
-        const rp = projectStore.getRosterPlayerById(pid);
-        if (!rp) continue;
-        const lbl = projectStore.getPlayerDisplayLabel(rp);
-        map.set(lbl, (map.get(lbl) ?? 0) + dur);
-      }
-    }
-    return map;
-  });
-
   const playerAnalytics = $derived.by(() => {
     return resolvedPlayers
       .map((player) => {
@@ -452,8 +426,6 @@
         const shotsOff = countCats(['Shot Off Target']);
         const totalShots = goals + shotsOn + shotsOff;
         const accuracyPct = totalShots > 0 ? Math.round(((goals + shotsOn) / totalShots) * 100) : 0;
-        const minutesSec = playerMinutesSecMap.get(player) ?? 0;
-        const minPerGoal = goals > 0 && minutesSec > 0 ? `${(minutesSec / 60 / goals).toFixed(1)} mnt` : '-';
         const radar = [
           goals,
           totalShots,
@@ -470,12 +442,10 @@
           shotsOff,
           totalShots,
           accuracyPct,
-          minutesSec,
-          minPerGoal,
           radar,
         };
       })
-      .filter((r) => r.totalClips > 0 || r.minutesSec > 0);
+      .filter((r) => r.totalClips > 0);
   });
 
   const radarMaxes = $derived.by(() => {
@@ -590,9 +560,9 @@
       const colTotals = crossCols.map((c) => getCrossColClips(c).length);
       csv += `"TOTAL",` + colTotals.join(',') + `,${crossBaseClips.length},${sumDurationSec(crossBaseClips).toFixed(1)}\n`;
     } else if (matrixView === 'charts') {
-      csv = 'Pemain,Total Klip,Gol,Shot OT,Shot Off,Akurasi Shot (%),Menit Bermain (mnt),Menit / Gol\n';
+      csv = 'Pemain,Total Klip,Gol,Shot OT,Shot Off,Akurasi Shot (%)\n';
       for (const p of playerAnalytics) {
-        csv += `"${p.player}",${p.totalClips},${p.goals},${p.shotsOn},${p.shotsOff},${p.accuracyPct},${(p.minutesSec / 60).toFixed(1)},"${p.minPerGoal}"\n`;
+        csv += `"${p.player}",${p.totalClips},${p.goals},${p.shotsOn},${p.shotsOff},${p.accuracyPct}\n`;
       }
     } else {
       csv = 'Pemain,' + resolvedCategories.map((c) => `"${c.label}"`).join(',') + ',TOTAL,DURASI (dtk)\n';
@@ -1225,10 +1195,10 @@
               </section>
             </div>
 
-            <!-- TABEL EFISIENSI TEMBAKAN & MENIT PER GOL -->
+            <!-- TABEL EFISIENSI TEMBAKAN PEMAIN -->
             <section class="chart-card eff-card">
               <div class="chart-card-hdr">
-                <h4>Efisiensi Finishing & Kontribusi Menit Bermain</h4>
+                <h4>Efisiensi Finishing Pemain</h4>
                 <span>Akurasi Tembakan = (Gol + Shot OT) / Total Tembakan</span>
               </div>
               <table class="matrix-table eff-table">
@@ -1239,9 +1209,7 @@
                     <th class="th-action">Gol</th>
                     <th class="th-action">Shot OT</th>
                     <th class="th-action">Shot Off</th>
-                    <th class="th-action">Akurasi %</th>
-                    <th class="th-action">Menit Main</th>
-                    <th class="th-total">Menit / Gol</th>
+                    <th class="th-total">Akurasi %</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1254,11 +1222,9 @@
                       <td class="td-cell"><strong>{row.goals}</strong></td>
                       <td class="td-cell">{row.shotsOn}</td>
                       <td class="td-cell">{row.shotsOff}</td>
-                      <td class="td-cell">
+                      <td class="td-total">
                         <span class="acc-pill" class:high={row.accuracyPct >= 60}>{row.totalShots > 0 ? `${row.accuracyPct}%` : '-'}</span>
                       </td>
-                      <td class="td-cell">{row.minutesSec > 0 ? `${(row.minutesSec / 60).toFixed(1)} mnt` : '-'}</td>
-                      <td class="td-total">{row.minPerGoal}</td>
                     </tr>
                   {/each}
                 </tbody>

@@ -43,7 +43,7 @@
   }
 
   let matches = $state<SeasonMatchRecord[]>([]);
-  let activeTab = $state<'trends' | 'spatial' | 'players' | 'quartets'>('trends');
+  let activeTab = $state<'trends' | 'spatial' | 'players'>('trends');
   let spatialMode = $state<'heatmap' | 'passing'>('heatmap');
   let spatialPlayerFilter = $state<string>('all');
   let statusMsg = $state<string | null>(null);
@@ -337,52 +337,10 @@
     )
   );
 
-  // --- HELPER: INTERVALS FOR MINUTES & QUARTET ---
-  function computeMatchIntervals(m: SeasonMatchRecord) {
-    const koStart =
-      m.periodKickoffs.length > 0 ? Math.min(...m.periodKickoffs.map((k) => k.videoTime)) : 0;
-    const maxSub = m.substitutions.reduce((mx, s) => Math.max(mx, s.atTime + 1), 0);
-    const maxTag = m.tags.reduce((mx, t) => Math.max(mx, t.endTime), 0);
-    const end = Math.max(m.duration || 120, maxSub, maxTag, koStart + 10);
-    const sortedSubs = [...m.substitutions].sort((a, b) => a.atTime - b.atTime);
-
-    const getLineupAt = (tSec: number) => {
-      let lineup = [...m.startingLineupIds];
-      for (const sub of sortedSubs) {
-        if (sub.atTime > tSec + 0.001) break;
-        const idx = lineup.indexOf(sub.playerOut);
-        if (idx !== -1) {
-          if (!lineup.includes(sub.playerIn)) lineup[idx] = sub.playerIn;
-          else lineup = lineup.filter((id) => id !== sub.playerOut);
-        } else if (!lineup.includes(sub.playerIn)) {
-          lineup.push(sub.playerIn);
-        }
-      }
-      return lineup;
-    };
-
-    const cuts = Array.from(
-      new Set([
-        koStart,
-        ...sortedSubs.map((s) => s.atTime).filter((t) => t > koStart + 0.01 && t < end - 0.01),
-        end,
-      ])
-    ).sort((a, b) => a - b);
-
-    const intervals: { start: number; end: number; lineupIds: string[] }[] = [];
-    for (let i = 0; i < cuts.length - 1; i++) {
-      if (cuts[i + 1] - cuts[i] >= 0.05) {
-        intervals.push({ start: cuts[i], end: cuts[i + 1], lineupIds: getLineupAt(cuts[i] + 0.01) });
-      }
-    }
-    return { koStart, end, intervals };
-  }
-
   // --- PLAYER LEADERBOARD ACROSS MATCHES ---
   interface SeasonPlayerRow {
     label: string;
     matchesCount: number;
-    totalSec: number;
     totalActions: number;
     topTagsText: string;
     goalInvolvements: number;
@@ -396,7 +354,6 @@
       {
         label: string;
         matchIds: Set<string>;
-        totalSec: number;
         totalActions: number;
         catCounts: Map<string, number>;
         goalInvolvements: number;
@@ -412,7 +369,6 @@
         row = {
           label,
           matchIds: new Set(),
-          totalSec: 0,
           totalActions: 0,
           catCounts: new Map(),
           goalInvolvements: 0,
@@ -426,21 +382,6 @@
     };
 
     for (const m of matches) {
-      const { intervals } = computeMatchIntervals(m);
-      const byId = new Map(m.roster.map((p) => [p.id, p]));
-
-      for (const iv of intervals) {
-        const dur = iv.end - iv.start;
-        for (const pid of iv.lineupIds) {
-          const p = byId.get(pid);
-          if (!p || p.isOpponent || p.name === 'Tim Lawan') continue;
-          const lbl = projectStore.getPlayerDisplayLabel(p);
-          const row = ensure(lbl);
-          row.matchIds.add(m.id);
-          row.totalSec += dur;
-        }
-      }
-
       for (const t of m.tags) {
         const isAway = t.teamSide === 'away' || projectStore.normalizePlayerLabel(t.playerLabel) === 'Tim Lawan';
         if (isAway) continue;
@@ -479,7 +420,6 @@
         return {
           label: r.label,
           matchesCount: r.matchIds.size,
-          totalSec: r.totalSec,
           totalActions: r.totalActions,
           topTagsText: topTags.length > 0 ? topTags.join(', ') : '—',
           goalInvolvements: r.goalInvolvements,
@@ -488,64 +428,6 @@
         };
       })
       .sort((a, b) => b.goalInvolvements - a.goalInvolvements || b.totalActions - a.totalActions);
-  });
-
-  // --- QUARTET 4v4 SEASON AGGREGATION ---
-  interface SeasonQuartetRow {
-    key: string;
-    names: string[];
-    matchIds: Set<string>;
-    durationSec: number;
-    gf: number;
-    ga: number;
-    sot: number;
-  }
-
-  const seasonQuartets = $derived.by(() => {
-    const map = new Map<string, SeasonQuartetRow>();
-    for (const m of matches) {
-      const { koStart, end, intervals } = computeMatchIntervals(m);
-      const byId = new Map(m.roster.map((p) => [p.id, p]));
-
-      const ivKeys: string[] = [];
-      for (const iv of intervals) {
-        const names = iv.lineupIds
-          .map((id) => byId.get(id))
-          .filter((p): p is RosterPlayer => Boolean(p))
-          .filter((p) => !p.isOpponent && p.name !== 'Tim Lawan' && !projectStore.isGoalkeeper(p))
-          .map((p) => projectStore.getPlayerDisplayLabel(p))
-          .sort();
-        const key = names.join(' | ');
-        ivKeys.push(key);
-        if (names.length === 0) continue;
-
-        let row = map.get(key);
-        if (!row) {
-          row = { key, names, matchIds: new Set(), durationSec: 0, gf: 0, ga: 0, sot: 0 };
-          map.set(key, row);
-        }
-        row.matchIds.add(m.id);
-        row.durationSec += iv.end - iv.start;
-      }
-
-      for (const t of m.tags) {
-        const mid = Math.max(koStart, Math.min(end - 0.01, (t.startTime + t.endTime) / 2));
-        const ivIdx = intervals.findIndex((x) => mid >= x.start && mid <= x.end);
-        const key = ivIdx !== -1 ? ivKeys[ivIdx] : ivKeys[ivKeys.length - 1];
-        const row = key ? map.get(key) : undefined;
-        if (!row) continue;
-
-        const isAway = t.teamSide === 'away' || projectStore.normalizePlayerLabel(t.playerLabel) === 'Tim Lawan';
-        const isGoal = /\b(goal|gol)\b/i.test(t.category);
-        if (isGoal && !isAway) row.gf += 1;
-        if ((isGoal && isAway) || /kebobolan|conceded/i.test(t.category)) row.ga += 1;
-        if (/shot on target|shoot ot|\bsot\b/i.test(t.category) && !isAway) row.sot += 1;
-      }
-    }
-
-    return Array.from(map.values())
-      .map((r) => ({ ...r, matchesCount: r.matchIds.size, plusMinus: r.gf - r.ga }))
-      .sort((a, b) => b.plusMinus - a.plusMinus || b.durationSec - a.durationSec);
   });
 
   // --- SPATIAL HEATMAP & PASSING NETWORK ACROSS ALL MATCHES ---
@@ -718,12 +600,6 @@
     a.download = `Season_${spatialMode}_${Date.now()}.png`;
     a.click();
   }
-
-  function formatMinSec(sec: number): string {
-    const m = Math.floor(sec / 60);
-    const s = Math.round(sec % 60);
-    return `${m}m ${s.toString().padStart(2, '0')}s`;
-  }
 </script>
 
 {#if isOpen}
@@ -735,7 +611,7 @@
         <BarChart3 size={19} class="text-sky-400" />
         <div>
           <h2 class="modal-title">SEASON & MULTI-MATCH ANALYTICS HUB</h2>
-          <p class="modal-sub">Agregasi lintas pertandingan (.futsal): Tren performa, Heatmap/Passing akumulasi, Leaderboard & Quartet 4v4</p>
+          <p class="modal-sub">Agregasi lintas pertandingan (.futsal): Tren performa, Heatmap/Passing akumulasi &amp; Leaderboard</p>
         </div>
       </div>
 
@@ -763,10 +639,6 @@
         <button type="button" class="tab-pill" class:active={activeTab === 'players'} onclick={() => (activeTab = 'players')}>
           <Users size={13} />
           <span>Peringkat Pemain</span>
-        </button>
-        <button type="button" class="tab-pill" class:active={activeTab === 'quartets'} onclick={() => (activeTab = 'quartets')}>
-          <Sparkles size={13} />
-          <span>Quartet 4v4 Musim</span>
         </button>
       </div>
 
@@ -981,14 +853,13 @@
         <div class="canvas-box">
           <canvas bind:this={spatialCanvasEl} width={860} height={420} class="spatial-canvas"></canvas>
         </div>
-      {:else if activeTab === 'players'}
+      {:else}
         <div class="table-card">
           <table class="season-table">
             <thead>
               <tr>
                 <th class="th-left">Pemain</th>
                 <th>Laga</th>
-                <th>Total Menit</th>
                 <th>Total Aksi</th>
                 <th class="th-left">Tag Dominan</th>
                 <th>Keterlibatan Gol</th>
@@ -1001,45 +872,11 @@
                 <tr>
                   <td class="td-left"><strong>{row.label}</strong></td>
                   <td>{row.matchesCount}</td>
-                  <td class="mono">{formatMinSec(row.totalSec)}</td>
                   <td>{row.totalActions}</td>
                   <td class="td-left">{row.topTagsText}</td>
                   <td class="text-emerald"><strong>{row.goalInvolvements}</strong></td>
                   <td class="text-sky">{row.sot}</td>
                   <td>{row.accuracyPct}%</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {:else}
-        <div class="table-card">
-          <table class="season-table">
-            <thead>
-              <tr>
-                <th class="th-left">Kombinasi Quartet 4v4</th>
-                <th>Laga</th>
-                <th>Durasi Total</th>
-                <th>GF</th>
-                <th>GA</th>
-                <th>+/-</th>
-                <th>Shot OT</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each seasonQuartets as q (q.key)}
-                <tr>
-                  <td class="td-left">{q.names.join(' · ')}</td>
-                  <td>{q.matchesCount}</td>
-                  <td class="mono">{formatMinSec(q.durationSec)}</td>
-                  <td class="text-emerald">{q.gf}</td>
-                  <td class="text-red">{q.ga}</td>
-                  <td>
-                    <span class="pm-pill" class:pos={q.plusMinus > 0} class:neg={q.plusMinus < 0}>
-                      {q.plusMinus > 0 ? `+${q.plusMinus}` : q.plusMinus}
-                    </span>
-                  </td>
-                  <td class="text-sky">{q.sot}</td>
                 </tr>
               {/each}
             </tbody>
@@ -1372,16 +1209,8 @@
     text-align: left;
   }
 
-  .mono {
-    font-family: 'Fira Code', monospace;
-  }
-
   .text-emerald {
     color: #34d399;
-  }
-
-  .text-red {
-    color: #f87171;
   }
 
   .text-sky {
@@ -1397,26 +1226,6 @@
 
   .btn-del:hover {
     color: #ef4444;
-  }
-
-  .pm-pill {
-    display: inline-block;
-    min-width: 28px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    font-family: 'Fira Code', monospace;
-    font-weight: 900;
-    background: #1e293b;
-  }
-
-  .pm-pill.pos {
-    background: rgba(16, 185, 129, 0.22);
-    color: #34d399;
-  }
-
-  .pm-pill.neg {
-    background: rgba(239, 68, 68, 0.22);
-    color: #fca5a5;
   }
 
   .spatial-toolbar {

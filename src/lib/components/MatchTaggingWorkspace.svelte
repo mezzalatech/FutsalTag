@@ -28,7 +28,6 @@
   import MomenTaggingBoard from "$lib/components/MomenTaggingBoard.svelte";
   import LinimasaTimeline from "$lib/components/LinimasaTimeline.svelte";
   import VisualCodingBoard from "$lib/components/VisualCodingBoard.svelte";
-  import MatchMinutesView from "$lib/components/MatchMinutesView.svelte";
   import KeyboardShortcutsModal from "$lib/components/KeyboardShortcutsModal.svelte";
   import QuickExportClipModal from "$lib/components/QuickExportClipModal.svelte";
   import LiveCameraCaptureStage from "$lib/components/LiveCameraCaptureStage.svelte";
@@ -160,9 +159,9 @@
       Boolean(videoEl || ytReady),
   );
 
-  // Workspace subtab: 'tagging' | 'coding_board' | 'minutes' | 'lineup'
+  // Workspace subtab: 'tagging' | 'coding_board' | 'lineup'
   let workspaceSubTab = $state<
-    "tagging" | "coding_board" | "minutes" | "lineup"
+    "tagging" | "coding_board" | "lineup"
   >("tagging");
   let showKickoffMenu = $state<boolean>(false);
   let whistleMarkers = $state<WhistleMarker[]>([]);
@@ -3240,15 +3239,6 @@
       </button>
       <button
         class="subnav-btn"
-        class:active={workspaceSubTab === "minutes"}
-        onclick={() => (workspaceSubTab = "minutes")}
-        title="Menit Bermain, Pergantian & Analisis Quartet 4v4"
-      >
-        <Timer size={12} />
-        <span>Menit</span>
-      </button>
-      <button
-        class="subnav-btn"
         class:active={workspaceSubTab === "lineup"}
         onclick={() => (workspaceSubTab = "lineup")}
         title="Skuad Futsal 5v5"
@@ -5404,19 +5394,6 @@
           }}
         />
       </div>
-    {:else if workspaceSubTab === "minutes"}
-      <!-- MODE 2B: FUTSAL ROTATION, MENIT BERMAIN & QUARTET 4v4 -->
-      <MatchMinutesView
-        {currentTime}
-        {duration}
-        {isPlaying}
-        onTogglePlay={togglePlay}
-        onSeek={seekTo}
-        onPlayClips={(clips, title) => {
-          workspaceSubTab = "tagging";
-          playSequentialClips(clips, title);
-        }}
-      />
     {:else if workspaceSubTab === "lineup"}
       <!-- MODE 3: FUTSAL ROSTER & LINEUP COURT (MOMEN SPORTS STYLE) -->
       <div class="lineup-fullscreen">

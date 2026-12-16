@@ -1,4 +1,6 @@
-import type { FreezeStop, SpeedSegment, VideoTagEvent } from '$lib/types';
+import { invoke } from '@tauri-apps/api/core';
+import type { ChromaFloorConfig, FreezeStop, SpeedSegment, VideoTagEvent } from '$lib/types';
+import { renderDrawingsToDataUrl } from '$lib/export/telestrationRenderer';
 
 export interface FreezeStopExportPayload {
   time: number;
@@ -122,4 +124,54 @@ export function estimateClipRenderedDuration(
   const stops = getEffectiveFreezeStopsForTag(tag, tag.pauseDuration ?? 3.0);
   const freeze = stops.reduce((s, st) => s + st.duration, 0);
   return movingDur + freeze + (tag.appendCleanReplay ? base : 0);
+}
+
+/**
+ * Render an animated telestration PNG sequence into a temp directory for `burn_animated_telestration_clip_ffmpeg`.
+ * Cleans up the directory automatically if rendering fails partway through.
+ */
+export async function exportAnimatedTelestrationFrames(opts: {
+  tag: Pick<
+    VideoTagEvent,
+    'startTime' | 'endTime' | 'drawings' | 'voiceoverTranscript' | 'subtitleCues' | 'burnSubtitle'
+  >;
+  width: number;
+  height: number;
+  chromaConfig?: ChromaFloorConfig | null;
+  fps?: number;
+  prefix?: string;
+}): Promise<{ seqDir: string; overlayFps: number }> {
+  const { tag, width, height, chromaConfig, prefix = 'futsaltag_anim' } = opts;
+  const clipDur = Math.max(0.4, tag.endTime - tag.startTime);
+  const overlayFps = opts.fps ?? (clipDur <= 15 ? 15 : 12);
+  const totalFrames = Math.max(2, Math.ceil(clipDur * overlayFps));
+  const tempDir = await invoke<string>('get_temp_dir');
+  const sep = tempDir.endsWith('/') || tempDir.endsWith('\\') ? '' : '/';
+  const seqDir = `${tempDir}${sep}${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  try {
+    for (let fi = 0; fi < totalFrames; fi++) {
+      const t = Math.min(tag.endTime, tag.startTime + fi / overlayFps);
+      if (fi % 4 === 0) {
+        await new Promise<void>((r) => setTimeout(r, 0));
+      }
+      const pngBase64 = renderDrawingsToDataUrl(tag.drawings || [], width, height, t, {
+        chromaConfig,
+        clipStartTime: tag.startTime,
+        clipEndTime: tag.endTime,
+        subtitleText: tag.voiceoverTranscript,
+        subtitleCues: tag.subtitleCues,
+        burnSubtitle: tag.burnSubtitle,
+      });
+      await invoke<string>('save_overlay_frame_png', {
+        dirPath: seqDir,
+        frameIndex: fi + 1,
+        pngBase64,
+      });
+    }
+    return { seqDir, overlayFps };
+  } catch (err) {
+    await invoke('cleanup_temp_dir', { dirPath: seqDir }).catch(() => {});
+    throw err;
+  }
 }

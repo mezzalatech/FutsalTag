@@ -2030,8 +2030,14 @@
               bind:this={presentationVideoEl}
               src={activePreviewSrc}
               crossorigin="anonymous"
+              playsinline
+              preload="auto"
               class="pres-video"
               onloadedmetadata={() => {
+                if (presentationVideoEl) {
+                  presentationVideoEl.volume = projectStore.videoVolume;
+                  presentationVideoEl.muted = projectStore.videoMuted;
+                }
                 syncPresentationCanvasSize();
                 drawPresentationOverlay();
               }}

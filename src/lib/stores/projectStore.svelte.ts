@@ -281,6 +281,9 @@ class ProjectStore {
   angleViewMode = $state<'single' | 'split'>('single');
   videoVolume = $state<number>(1.0);
   videoMuted = $state<boolean>(false);
+  audioCompatNotice = $state<string | null>(null);
+  private audioCompatSeq = 0;
+  private audioCompatTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     if (typeof localStorage !== 'undefined') {
@@ -1112,6 +1115,66 @@ class ProjectStore {
     this.onlyDrawMode = false;
     this.clearTagHistory();
     this.stage = 'tagging';
+    void this.ensurePlayableAudioForPath(path);
+  }
+
+  async ensurePlayableAudioForPath(filePath: string | null): Promise<void> {
+    if (!isTauriDesktop() || !filePath) return;
+    const isAbs = filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath);
+    if (!isAbs) return;
+
+    const seq = ++this.audioCompatSeq;
+    if (this.audioCompatTimer) {
+      clearTimeout(this.audioCompatTimer);
+      this.audioCompatTimer = null;
+    }
+    const slowMsg = 'Mengonversi audio video agar kompatibel dengan pemutar...';
+    const slowTimer = setTimeout(() => {
+      if (seq === this.audioCompatSeq && this.videoFilePath === filePath) {
+        this.audioCompatNotice = slowMsg;
+      }
+    }, 450);
+
+    try {
+      const res = await invoke<{
+        playable_path: string;
+        playable_url?: string | null;
+        converted: boolean;
+        has_audio: boolean;
+        audio_codec: string | null;
+      }>('ensure_playable_audio_video', { inputPath: filePath });
+      clearTimeout(slowTimer);
+      if (seq !== this.audioCompatSeq || this.videoFilePath !== filePath) return;
+
+      const nextUrl = res.playable_url || convertFileSrc(res.playable_path);
+      if (nextUrl && nextUrl !== this.videoSrc) {
+        this.videoSrc = nextUrl;
+      }
+
+      if (res.converted && res.playable_path) {
+        const codecTag = (res.audio_codec || 'non-AAC').toUpperCase();
+        const doneMsg = `Audio video (${codecTag}) berhasil dikonversi ke AAC — suara aktif!`;
+        this.audioCompatNotice = doneMsg;
+        this.audioCompatTimer = setTimeout(() => {
+          if (this.audioCompatNotice === doneMsg) {
+            this.audioCompatNotice = null;
+          }
+        }, 4500);
+      } else if (this.audioCompatNotice === slowMsg) {
+        this.audioCompatNotice = null;
+      }
+    } catch (err) {
+      clearTimeout(slowTimer);
+      if (seq === this.audioCompatSeq) {
+        const errMsg = `Info audio: ${String((err as any)?.message || err).slice(0, 90)}`;
+        this.audioCompatNotice = errMsg;
+        this.audioCompatTimer = setTimeout(() => {
+          if (this.audioCompatNotice === errMsg) {
+            this.audioCompatNotice = null;
+          }
+        }, 5000);
+      }
+    }
   }
 
   async startQuickOnlyDrawSession(opts?: {
@@ -1204,6 +1267,7 @@ class ProjectStore {
     this.videoSrc = convertFileSrc(filePath);
     this.videoMissing = false;
     this.markDirty();
+    void this.ensurePlayableAudioForPath(filePath);
   }
 
   loadOnlineVideo(
@@ -2038,6 +2102,7 @@ class ProjectStore {
         if (isAbs && this.videoFilePath) {
           this.videoSrc = convertFileSrc(this.videoFilePath);
           const checkPath = this.videoFilePath;
+          void this.ensurePlayableAudioForPath(checkPath);
           invoke<boolean>('check_file_exists', { filePath: checkPath })
             .then((exists) => {
               if (this.videoFilePath === checkPath) {
@@ -2753,6 +2818,7 @@ class ProjectStore {
     this.videoSrc = convertFileSrc(selected);
     this.onlineSourceType = null;
     this.videoMissing = false;
+    void this.ensurePlayableAudioForPath(selected);
 
     // Auto-scan parent folder to relink secondary angles & offer cross-project relink
     try {
@@ -2841,6 +2907,7 @@ class ProjectStore {
       this.onlineSourceType = null;
       this.videoMissing = false;
       this.markDirty();
+      void this.ensurePlayableAudioForPath(savedPath);
       return true;
     } finally {
       this.isDownloadingOnlineVideo = false;
@@ -2891,6 +2958,7 @@ class ProjectStore {
           this.videoMissing = false;
           this.onlineSourceType = null;
           mainRelinked = true;
+          void this.ensurePlayableAudioForPath(found);
         }
       }
 

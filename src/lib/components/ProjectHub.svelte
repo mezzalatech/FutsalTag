@@ -482,7 +482,7 @@
           startTime: 0,
           endTime: 30,
           color: "#38bdf8",
-          playerLabel: "#9 Pivot",
+          playerLabel: "",
           pauseDuration: 3.0,
           freezeTimestamp: 15.0,
           drawings: [],

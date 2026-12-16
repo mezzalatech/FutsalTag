@@ -1276,33 +1276,34 @@ function drawSingleElement(
 
     case 'note-text':
     case 'text-note': {
-      const cx = centerPt.x * width;
-      const cy = centerPt.y * height;
-      const text = el.label || 'Catatan Taktik';
-      ctx.font = `bold ${Math.round(14 * scaleFactor)}px system-ui`;
+      const text = (el.label || '').trim() || 'Catatan Taktik';
+      ctx.font = `bold ${Math.max(12, Math.round(16 * scaleFactor))}px system-ui, -apple-system, sans-serif`;
       const metrics = ctx.measureText(text);
-      const pad = 10 * scaleFactor;
+      const padX = 12 * scaleFactor;
+      const padY = 8 * scaleFactor;
+      const boxW = metrics.width + padX * 2;
+      const boxH = Math.max(28, 20 * scaleFactor + padY * 2);
+      const margin = 8;
+      const bx = Math.max(margin, Math.min(Math.max(margin, width - boxW - margin), centerPt.x * width - boxW / 2));
+      const by = Math.max(margin, Math.min(Math.max(margin, height - boxH - margin), centerPt.y * height - boxH / 2));
+      const rad = Math.min(8 * scaleFactor, boxH / 2);
 
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
-      ctx.fillRect(
-        cx - pad,
-        cy - 14 * scaleFactor - pad / 2,
-        metrics.width + pad * 2,
-        28 * scaleFactor + pad
-      );
-      ctx.strokeStyle = el.color || '#38bdf8';
-      ctx.lineWidth = 2 * scaleFactor;
-      ctx.strokeRect(
-        cx - pad,
-        cy - 14 * scaleFactor - pad / 2,
-        metrics.width + pad * 2,
-        28 * scaleFactor + pad
-      );
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(bx, by, boxW, boxH, rad);
+      } else {
+        ctx.rect(bx, by, boxW, boxH);
+      }
+      ctx.fillStyle = 'rgba(10, 18, 34, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = isSelected ? '#ffffff' : el.color || '#38bdf8';
+      ctx.lineWidth = (isSelected ? 3 : 2) * scaleFactor;
+      ctx.stroke();
 
       ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'left';
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, cx, cy);
+      ctx.fillText(text, bx + boxW / 2, by + boxH / 2);
       break;
     }
 

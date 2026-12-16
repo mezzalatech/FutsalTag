@@ -706,8 +706,10 @@
     </div>
   {/if}
 
-  {#if saveToast}
-    <div class="save-toast" class:err={saveToastTone === "err"} role="status">{saveToast}</div>
+  {#if saveToast || projectStore.audioCompatNotice}
+    <div class="save-toast" class:err={Boolean(saveToast && saveToastTone === "err")} role="status">
+      {saveToast || projectStore.audioCompatNotice}
+    </div>
   {/if}
 
   {#if projectStore.videoMissing}

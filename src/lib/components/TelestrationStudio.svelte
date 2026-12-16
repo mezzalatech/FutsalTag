@@ -398,6 +398,32 @@
   let whisperAvailable = $state<boolean>(false);
   let whisperEngineLabel = $state<string>("Whisper Offline");
   let isTranscribingVoice = $state<boolean>(false);
+  let previewVoiceAudio: HTMLAudioElement | null = null;
+  let hasPlayedPreviewVoice = false;
+
+  function stopPreviewVoiceover() {
+    if (previewVoiceAudio) {
+      previewVoiceAudio.pause();
+      previewVoiceAudio = null;
+    }
+    hasPlayedPreviewVoice = false;
+  }
+
+  function playPreviewVoiceover() {
+    if (!voiceoverAudio || hasPlayedPreviewVoice) return;
+    hasPlayedPreviewVoice = true;
+    try {
+      const src = voiceoverAudio.startsWith("data:")
+        ? voiceoverAudio
+        : `data:audio/mp4;base64,${voiceoverAudio}`;
+      previewVoiceAudio = new Audio(src);
+      previewVoiceAudio.volume = projectStore.videoVolume;
+      previewVoiceAudio.muted = projectStore.videoMuted;
+      previewVoiceAudio.play().catch(() => {});
+    } catch {
+      previewVoiceAudio = null;
+    }
+  }
 
   $effect(() => {
     if (activeClip) {
@@ -593,6 +619,7 @@
     isHoldingLiveFollow = false;
     isPreviewing = false;
     isFreezeActive = false;
+    stopPreviewVoiceover();
     if (seekVideo && videoEl) {
       videoEl.pause();
       videoEl.playbackRate = 1.0;
@@ -731,6 +758,7 @@
 
     return () => {
       saveIfChangedSilently();
+      stopPreviewVoiceover();
       window.removeEventListener("resize", syncCanvasSize);
       window.removeEventListener("keydown", onKeyDown);
       resizeObserver?.disconnect();
@@ -743,6 +771,7 @@
   });
 
   onDestroy(() => {
+    stopPreviewVoiceover();
     if (activeClip && getEditableTelestrationSnapshot() !== savedClipSnapshot) {
       handleSave(true);
     }
@@ -962,6 +991,7 @@
           isPreviewing = false;
           isFreezeActive = false;
           isReplayPass = false;
+          stopPreviewVoiceover();
           triggeredStopIds.clear();
           if (isHoldingLiveFollow) {
             isHoldingLiveFollow = false;
@@ -989,7 +1019,7 @@
         isResizingSingle ||
         isLiveFollowDrag,
     );
-    const sig = `${currentTime.toFixed(3)}|${drawings.length}|${selectedElementId ?? ""}|${activeTool}|${hoveredPlayerBoxIdx ?? ""}|${isPitchCalibrated}|${projectStore.chromaFloorConfig.enabled}|${detectedFrameBoxes.length}`;
+    const sig = `${currentTime.toFixed(3)}|${drawings.length}|${selectedElementId ?? ""}|${selectedElement?.label ?? ""}|${activeTool}|${hoveredPlayerBoxIdx ?? ""}|${isPitchCalibrated}|${projectStore.chromaFloorConfig.enabled}|${detectedFrameBoxes.length}`;
 
     if (isActivelyAnimating || sig !== lastIdleDrawSig || nowMs - lastIdleDrawAtMs >= 140) {
       lastIdleDrawSig = sig;
@@ -1011,6 +1041,9 @@
     freezeRemaining = freezeDur;
     freezeStartedAtMs =
       typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (isPreviewing) {
+      playPreviewVoiceover();
+    }
 
     if (freezeInterval) clearInterval(freezeInterval);
     freezeInterval = setInterval(() => {
@@ -1021,7 +1054,7 @@
         isFreezeActive = false;
         freezeStartedAtMs = 0;
         if (videoEl && isPreviewing) {
-          videoEl.play();
+          videoEl.play().catch(() => {});
           isPlaying = true;
         }
       }
@@ -1036,7 +1069,7 @@
     isFreezeActive = false;
     freezeStartedAtMs = 0;
     if (videoEl) {
-      videoEl.play();
+      videoEl.play().catch(() => {});
       isPlaying = true;
     }
   }
@@ -1047,28 +1080,54 @@
     return { start, end: Math.max(start + 0.2, end) };
   }
 
-  function getNewElementTimeRange(fullClip: boolean = false): {
+  function getNewElementTimeRange(durationSec: number = 3): {
     timeStart: number;
     timeEnd: number;
   } {
+    // Floor to 0.01s so timeStart never rounds ahead of currentTime when paused
+    const flooredNow = Math.floor(currentTime * 100) / 100;
     if (activeClip) {
-      const end = Math.max(activeClip.startTime + 0.2, activeClip.endTime);
-      if (fullClip) {
-        return { timeStart: activeClip.startTime, timeEnd: end };
-      }
-      // Floor to 0.01s so timeStart never rounds ahead of currentTime when paused
-      const flooredNow = Math.floor(currentTime * 100) / 100;
+      const clipStart = activeClip.startTime;
+      const clipEnd = Math.max(clipStart + 0.2, activeClip.endTime);
       const start = Math.max(
-        activeClip.startTime,
-        Math.min(end - 0.2, currentTime, Number(flooredNow.toFixed(2))),
+        clipStart,
+        Math.min(clipEnd - 0.2, currentTime, Number(flooredNow.toFixed(2))),
+      );
+      const end = Math.min(
+        clipEnd,
+        Math.max(start + 0.2, Number((start + durationSec).toFixed(2))),
       );
       return { timeStart: start, timeEnd: end };
     }
-    const flooredNow = Math.floor(currentTime * 100) / 100;
+    const start = Number(flooredNow.toFixed(2));
     return {
-      timeStart: Number(flooredNow.toFixed(2)),
-      timeEnd: Number((flooredNow + 5).toFixed(2)),
+      timeStart: start,
+      timeEnd: Number((start + durationSec).toFixed(2)),
     };
+  }
+
+  function fitElementTimeRangeToKeyframes(
+    el: DrawingElement,
+    keyframes: TrackingKeyframe[],
+    clipStart: number,
+    clipEnd: number,
+  ): void {
+    const times = keyframes.map((kf) => kf.time).filter(Number.isFinite);
+    if (times.length < 2) return;
+    const minT = Math.min(...times);
+    const maxT = Math.max(...times);
+    if (maxT - minT < 0.2) return;
+    const safeClipEnd = Math.max(clipStart + 0.2, clipEnd);
+    const timeStart = Math.max(
+      clipStart,
+      Math.min(safeClipEnd - 0.2, Math.floor(minT * 100) / 100),
+    );
+    const timeEnd = Math.min(
+      safeClipEnd,
+      Math.max(timeStart + 0.2, Math.ceil(maxT * 100) / 100),
+    );
+    el.timeStart = Number(timeStart.toFixed(2));
+    el.timeEnd = Number(timeEnd.toFixed(2));
   }
 
   function getSingleResizeHandlePos(
@@ -1123,7 +1182,10 @@
       const s = typeof el.timeStart === "number" ? el.timeStart : clipS;
       const e = typeof el.timeEnd === "number" ? el.timeEnd : clipE;
       const span = e - s;
-      const target = span > 0.06 ? Math.min(e - 0.01, s + 0.02) : s;
+      const target =
+        span > 0.06
+          ? Math.min(e - 0.01, s + Math.min(0.25, span * 0.25))
+          : s;
       currentTime = target;
       if (videoEl) videoEl.currentTime = target;
     }
@@ -1683,7 +1745,7 @@
             ? [{ time: pinTime, x: anchor.x, y: anchor.y }]
             : undefined,
           isTracking: shouldTrackNow,
-          ...getNewElementTimeRange(shouldTrackNow && trackDirection === "both"),
+          ...getNewElementTimeRange(),
           isChromaFloor: isFloorBlend || isFloorElType(activeTool),
           animationStyle: "none",
           label:
@@ -1777,17 +1839,25 @@
       return;
     }
 
-    // Single-click placement tools (Timer Overlay, 2D Mini Radar, Speed Tag)
+    // Single-click placement tools (Timer Overlay, 2D Mini Radar, Speed Tag, Note Text)
     if (
       activeTool === "timer-overlay" ||
       activeTool === "mini-radar" ||
-      activeTool === "speed-tag"
+      activeTool === "speed-tag" ||
+      activeTool === "note-text"
     ) {
       inProgressMatchedBoxes.clear();
+      const clampedPt =
+        activeTool === "note-text"
+          ? {
+              x: Math.max(0.06, Math.min(0.94, pt.x)),
+              y: Math.max(0.08, Math.min(0.92, pt.y)),
+            }
+          : pt;
       const snapped =
         activeTool === "speed-tag"
-          ? snapPointToDetectedPlayer(pt)
-          : { point: pt, box: undefined };
+          ? snapPointToDetectedPlayer(clampedPt)
+          : { point: clampedPt, box: undefined };
       const shouldTrackSpeed = activeTool === "speed-tag" && autoTrackOnClick;
       const pinTime = parseFloat(currentTime.toFixed(3));
       const el: DrawingElement = {
@@ -1803,18 +1873,33 @@
           : undefined,
         isTracking: shouldTrackSpeed,
         ...getNewElementTimeRange(),
-        isChromaFloor: isFloorBlend || isFloorElType(activeTool),
+        isChromaFloor:
+          activeTool === "note-text"
+            ? false
+            : isFloorBlend || isFloorElType(activeTool),
         animationStyle: "none",
         label:
           activeTool === "timer-overlay"
             ? "Transisi 4s"
             : activeTool === "mini-radar"
               ? "Radar 2D"
-              : "Sprint",
+              : activeTool === "note-text"
+                ? "Catatan Taktik"
+                : "Sprint",
       };
       drawings = [...drawings, el];
       selectedElementId = el.id;
       rightPanelTab = "elements";
+      drawCanvas();
+      if (activeTool === "note-text") {
+        requestAnimationFrame(() => {
+          const inp = document.getElementById(
+            "prop-label-input",
+          ) as HTMLInputElement | null;
+          inp?.focus();
+          inp?.select();
+        });
+      }
       if (shouldTrackSpeed) {
         trackElementBidirectional(el, currentTime, snapped.box);
       }
@@ -1941,15 +2026,13 @@
       isChromaFloor: isFloorBlend || isFloorElType(activeTool),
       animationStyle: "none",
       label:
-        activeTool === "note-text"
-          ? "Evaluasi Rotasi"
-          : activeTool === "magnifier"
-            ? "1.8x Zoom"
-            : activeTool === "player-cross"
-              ? "Salah Posisi"
-              : activeTool === "player-ghost"
-                ? "Posisi Ideal"
-                : undefined,
+        activeTool === "magnifier"
+          ? "1.8x Zoom"
+          : activeTool === "player-cross"
+            ? "Salah Posisi"
+            : activeTool === "player-ghost"
+              ? "Posisi Ideal"
+              : undefined,
       curveOffset:
         activeTool === "curved-arrow"
           ? -0.28
@@ -2262,6 +2345,7 @@
       isPlaying = true;
     } else {
       videoEl.pause();
+      stopPreviewVoiceover();
       isPlaying = false;
     }
   }
@@ -2321,7 +2405,7 @@
 
       for (const track of result.tracks) {
         const firstKf = track.keyframes[0] || { x: 0.5, y: 0.5 };
-        drawings.push({
+        const motEl: DrawingElement = {
           id: `mot-${track.id}-${Date.now()}`,
           type: "spotlight-3d",
           color: track.color,
@@ -2332,7 +2416,9 @@
           label: track.label,
           timeStart: start,
           timeEnd: end,
-        });
+        };
+        fitElementTimeRangeToKeyframes(motEl, track.keyframes, start, end);
+        drawings.push(motEl);
       }
 
       // Attach dynamic multi-point compactness hull for home team (up to 5 players)
@@ -2549,6 +2635,7 @@
         target.keyframes = trackedKfs;
         target.isTracking = true;
         upsertManualPin(target, clampedAnchor, currentAnchor);
+        fitElementTimeRangeToKeyframes(target, target.keyframes ?? trackedKfs, start, end);
         drawings = [...drawings];
         drawCanvas();
         lastTrackDiagnostics = diagSummary;
@@ -2782,13 +2869,17 @@
 
   function triggerPreview() {
     if (!videoEl || !activeClip) return;
+    stopPreviewVoiceover();
     triggeredStopIds.clear();
     isReplayPass = false;
     isPreviewing = true;
     isFreezeActive = false;
     videoEl.currentTime = activeClip.startTime;
     currentTime = activeClip.startTime;
-    videoEl.play();
+    if (getEffectiveFreezeStops().length === 0) {
+      playPreviewVoiceover();
+    }
+    videoEl.play().catch(() => {});
     isPlaying = true;
   }
 
@@ -3097,6 +3188,12 @@
       if (Object.keys(nextPointTracks).length > 0) {
         target.pointTracks = nextPointTracks;
         target.isTracking = true;
+        fitElementTimeRangeToKeyframes(
+          target,
+          Object.values(nextPointTracks).flat(),
+          start,
+          end,
+        );
         drawings = [...drawings];
         exportNotice = onnxErr
           ? `Tracking ${Object.keys(nextPointTracks).length} titik selesai (Fallback: ${onnxErr.slice(0, 42)})`
@@ -3323,7 +3420,12 @@
         }
 
         const findClosestMask = (t: number): PlayerSilhouetteMask | null => {
-          if (rangeMasks.length === 0) return liveSilhouetteMask;
+          if (rangeMasks.length === 0) {
+            return liveSilhouetteMask &&
+              Math.abs(liveSilhouetteMask.time - t) <= 0.45
+              ? liveSilhouetteMask
+              : null;
+          }
           let best = rangeMasks[0];
           let minD = Math.abs(best.time - t);
           for (const rm of rangeMasks) {
@@ -3333,7 +3435,7 @@
               best = rm;
             }
           }
-          return best;
+          return minD <= 0.45 ? best : null;
         };
 
         const findClosestBoxes = (t: number): DetectedPlayerBox[] => {
@@ -3994,7 +4096,7 @@
 
     <!-- CANVAS & VIDEO VIEWER -->
     <div class="canvas-viewer-container" bind:this={videoContainer}>
-      {#if !isFreezeActive}
+      {#if !isFreezeActive && (isSingleTracking || isPlayerPickMode || isLiveStepTrack || isLiveFollowDrag || isMultiTracking || (activeTool !== "note-text" && activeTool !== "freehand" && activeTool !== "timer-overlay" && activeTool !== "mini-radar"))}
         <div class="player-picker-bar">
           {#if isSingleTracking}
             <span class="picker-status-badge tracking">
@@ -4155,16 +4257,39 @@
             bind:this={videoEl}
             src={projectStore.videoSrc}
             crossorigin="anonymous"
+            playsinline
+            preload="auto"
             class="studio-video"
             onloadedmetadata={() => {
+              if (videoEl) {
+                videoEl.volume = projectStore.videoVolume;
+                videoEl.muted = projectStore.videoMuted;
+              }
               if (videoEl && activeClip) {
                 const realDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 120;
                 duration = realDur;
-                if (projectStore.onlyDrawMode && activeClip.id === "onlydraw-clip-1") {
+                if (
+                  (projectStore.onlyDrawMode && activeClip.id === "onlydraw-clip-1") ||
+                  activeClip.id.startsWith("quick-clip-")
+                ) {
                   const expanded = Number(realDur.toFixed(2));
-                  if (Math.abs(activeClip.endTime - expanded) > 0.2) {
+                  const needsDurExpand = Math.abs(activeClip.endTime - expanded) > 0.2;
+                  const nextFreeze =
+                    activeClip.id.startsWith("quick-clip-") &&
+                    Math.abs((activeClip.freezeTimestamp ?? 15) - 15.0) < 0.2
+                      ? Number((expanded / 2).toFixed(2))
+                      : activeClip.freezeTimestamp;
+                  if (needsDurExpand || nextFreeze !== activeClip.freezeTimestamp) {
                     activeClip.endTime = expanded;
-                    projectStore.updateTag({ ...activeClip, endTime: expanded });
+                    if (nextFreeze !== undefined) {
+                      activeClip.freezeTimestamp = nextFreeze;
+                      freezeTime = nextFreeze;
+                    }
+                    projectStore.updateTag({
+                      ...activeClip,
+                      endTime: expanded,
+                      freezeTimestamp: nextFreeze,
+                    });
                   }
                 }
                 videoEl.currentTime = activeClip.startTime;
@@ -4507,6 +4632,10 @@
               type="text"
               class="prop-input"
               bind:value={selectedElement.label}
+              oninput={() => {
+                drawings = [...drawings];
+                drawCanvas();
+              }}
               placeholder="Label opsional (kosongkan jika polos)..."
             />
           </div>

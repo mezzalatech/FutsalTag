@@ -142,7 +142,14 @@
       }
       refreshMicDevices();
       recordedChunks = [];
-      mediaRecorder = new MediaRecorder(stream);
+      const audioMimeCandidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
+      const preferredMime =
+        typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+          ? audioMimeCandidates.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+      mediaRecorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
 
       mediaRecorder.ondataavailable = (e) => {
         if (e.data.size > 0) recordedChunks.push(e.data);
@@ -150,7 +157,8 @@
 
       mediaRecorder.onstop = () => {
         stopAudioMeter();
-        const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+        const actualMime = mediaRecorder?.mimeType || preferredMime || 'audio/mp4';
+        const blob = new Blob(recordedChunks, { type: actualMime });
         const reader = new FileReader();
         reader.onloadend = () => {
           const b64 = reader.result as string;

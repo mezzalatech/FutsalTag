@@ -16,6 +16,20 @@ pub struct VideoInfo {
     pub fps: f64,
     pub duration: f64,
     pub has_audio: bool,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub audio_profile: Option<String>,
+    pub audio_sample_rate: u32,
+    pub audio_channels: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioCompatResult {
+    pub playable_path: String,
+    pub playable_url: Option<String>,
+    pub converted: bool,
+    pub has_audio: bool,
+    pub audio_codec: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -532,12 +546,27 @@ pub fn probe_video_info(input_path: &str) -> Result<VideoInfo, String> {
     let mut height = 1080u32;
     let mut fps = 30.0f64;
     let mut has_audio = false;
+    let mut video_codec: Option<String> = None;
+    let mut audio_codec: Option<String> = None;
+    let mut audio_profile: Option<String> = None;
+    let mut audio_sample_rate = 0u32;
+    let mut audio_channels = 0u32;
+    let mut found_video = false;
+    let mut found_audio = false;
 
     for s in &streams {
         let codec_type = s["codec_type"].as_str().unwrap_or("");
-        if codec_type == "video" {
+        if codec_type == "video" && !found_video {
+            if s["disposition"]["attached_pic"].as_i64() == Some(1) {
+                continue;
+            }
+            found_video = true;
             width = s["width"].as_u64().unwrap_or(1920) as u32;
             height = s["height"].as_u64().unwrap_or(1080) as u32;
+            video_codec = s["codec_name"]
+                .as_str()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .filter(|v| !v.is_empty());
             if let Some(rate_str) = s["r_frame_rate"].as_str() {
                 if let Some((num, den)) = rate_str.split_once('/') {
                     let n: f64 = num.parse().unwrap_or(30.0);
@@ -547,8 +576,23 @@ pub fn probe_video_info(input_path: &str) -> Result<VideoInfo, String> {
                     }
                 }
             }
-        } else if codec_type == "audio" {
+        } else if codec_type == "audio" && !found_audio {
+            found_audio = true;
             has_audio = true;
+            audio_codec = s["codec_name"]
+                .as_str()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .filter(|v| !v.is_empty());
+            audio_profile = s["profile"]
+                .as_str()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .filter(|v| !v.is_empty());
+            audio_sample_rate = s["sample_rate"]
+                .as_str()
+                .and_then(|v| v.parse::<u32>().ok())
+                .or_else(|| s["sample_rate"].as_u64().map(|v| v as u32))
+                .unwrap_or(0);
+            audio_channels = s["channels"].as_u64().unwrap_or(0) as u32;
         }
     }
 
@@ -563,7 +607,195 @@ pub fn probe_video_info(input_path: &str) -> Result<VideoInfo, String> {
         fps,
         duration,
         has_audio,
+        video_codec,
+        audio_codec,
+        audio_profile,
+        audio_sample_rate,
+        audio_channels,
     })
+}
+
+pub fn is_webview_playable_audio(input_path: &str, info: &VideoInfo) -> bool {
+    if !info.has_audio {
+        return true;
+    }
+    let ext = Path::new(input_path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let container_ok = matches!(ext.as_str(), "mp4" | "m4v" | "mov");
+    let profile_ok = match (info.audio_codec.as_deref(), info.audio_profile.as_deref()) {
+        (Some("aac"), Some(prof)) => prof.contains("lc") || prof.contains("main"),
+        _ => true,
+    };
+    let audio_ok = matches!(
+        info.audio_codec.as_deref(),
+        Some("aac" | "mp3" | "alac")
+    ) && profile_ok
+        && info.audio_channels > 0
+        && info.audio_channels <= 2;
+    let video_ok = match info.video_codec.as_deref() {
+        None => true,
+        Some(vc) => matches!(vc, "h264" | "hevc" | "h265"),
+    };
+    container_ok && audio_ok && video_ok
+}
+
+pub fn ensure_playable_audio_video_sync(
+    cache_dir: &Path,
+    input_path: &str,
+) -> Result<AudioCompatResult, String> {
+    if !Path::new(input_path).is_file() {
+        return Err(format!("File video tidak ditemukan: {}", input_path));
+    }
+    let info = probe_video_info(input_path)?;
+    if is_webview_playable_audio(input_path, &info) {
+        let playable_url = crate::media_server::register_media_file(Path::new(input_path)).ok();
+        return Ok(AudioCompatResult {
+            playable_path: input_path.to_string(),
+            playable_url,
+            converted: false,
+            has_audio: info.has_audio,
+            audio_codec: info.audio_codec,
+        });
+    }
+
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let meta = fs::metadata(input_path)
+        .map_err(|e| format!("Gagal membaca metadata video '{}': {}", input_path, e))?;
+    let file_size = meta.len();
+    let modified_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut hasher = DefaultHasher::new();
+    input_path.hash(&mut hasher);
+    file_size.hash(&mut hasher);
+    modified_secs.hash(&mut hasher);
+    let hash = hasher.finish();
+
+    fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("Gagal menyiapkan folder cache audio: {}", e))?;
+    let cached_path = cache_dir.join(format!("compat_v2_{:016x}.mp4", hash));
+    if let Ok(cm) = fs::metadata(&cached_path) {
+        if cached_path.is_file() && cm.len() > 1024 {
+            let playable_url = crate::media_server::register_media_file(&cached_path).ok();
+            return Ok(AudioCompatResult {
+                playable_path: cached_path.to_string_lossy().to_string(),
+                playable_url,
+                converted: true,
+                has_audio: info.has_audio,
+                audio_codec: info.audio_codec,
+            });
+        }
+    }
+
+    let tmp_path = cache_dir.join(format!("compat_v2_{:016x}.tmp.mp4", hash));
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+    let local_cancel = AtomicBool::new(false);
+
+    let pass1_args = vec![
+        "-y".into(),
+        "-i".into(),
+        input_path.to_string(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a:0".into(),
+        "-c:v".into(),
+        "copy".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-profile:a".into(),
+        "aac_low".into(),
+        "-ar".into(),
+        "44100".into(),
+        "-ac".into(),
+        "2".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        tmp_str.clone(),
+    ];
+
+    if run_ffmpeg_with_cancel(&pass1_args, &local_cancel).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        let (vcodec, vflags) = detect_video_encoder();
+        let mut pass2_args = vec![
+            "-y".into(),
+            "-i".into(),
+            input_path.to_string(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "0:a:0".into(),
+            "-c:v".into(),
+            vcodec.into(),
+        ];
+        for f in vflags {
+            pass2_args.push(f.into());
+        }
+        pass2_args.extend([
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-profile:a".into(),
+            "aac_low".into(),
+            "-ar".into(),
+            "44100".into(),
+            "-ac".into(),
+            "2".into(),
+            "-b:a".into(),
+            "192k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            tmp_str.clone(),
+        ]);
+        if let Err(err) = run_ffmpeg_with_cancel(&pass2_args, &local_cancel) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, &cached_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Gagal menyimpan cache audio kompatibel: {}", e));
+    }
+
+    let playable_url = crate::media_server::register_media_file(&cached_path).ok();
+    Ok(AudioCompatResult {
+        playable_path: cached_path.to_string_lossy().to_string(),
+        playable_url,
+        converted: true,
+        has_audio: true,
+        audio_codec: info.audio_codec,
+    })
+}
+
+#[tauri::command]
+pub async fn ensure_playable_audio_video(
+    app: tauri::AppHandle,
+    input_path: String,
+) -> Result<AudioCompatResult, String> {
+    use tauri::Manager;
+    let cache_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Gagal mengakses AppData: {}", e))?
+        .join("audio_compat_cache");
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_playable_audio_video_sync(&cache_dir, &input_path)
+    })
+    .await
+    .map_err(|e| format!("Task konversi audio gagal: {}", e))?
 }
 
 fn target_dimensions(target_height: Option<u32>) -> (u32, u32) {
@@ -973,11 +1205,15 @@ pub fn render_video_clip_ffmpeg_sync(
     ensure_parent_dir(&output_path)?;
 
     let dur = duration_sec.max(0.2);
+    let info = probe_video_info(&input_path)?;
     let has_wm = watermark
         .as_ref()
         .map(|w| !w.image_base64.trim().is_empty())
         .unwrap_or(false);
-    let use_copy = fast_copy.unwrap_or(true) && target_height.is_none() && !has_wm;
+    let use_copy = fast_copy.unwrap_or(true)
+        && target_height.is_none()
+        && !has_wm
+        && is_webview_playable_audio(&input_path, &info);
 
     if use_copy {
         let copy_args = vec![
@@ -992,6 +1228,8 @@ pub fn render_video_clip_ffmpeg_sync(
             "copy".into(),
             "-avoid_negative_ts".into(),
             "make_zero".into(),
+            "-movflags".into(),
+            "+faststart".into(),
             output_path.clone(),
         ];
         if run_ffmpeg(&copy_args).is_ok() {
@@ -1002,7 +1240,6 @@ pub fn render_video_clip_ffmpeg_sync(
         }
     }
 
-    let info = probe_video_info(&input_path)?;
     let (out_w, out_h) = match target_height {
         Some(_) => target_dimensions(target_height),
         None => (
@@ -1281,11 +1518,39 @@ pub async fn render_frames_mp4_ffmpeg(
     fps: u32,
     output_path: String,
 ) -> Result<String, String> {
+    reset_ffmpeg_cancel_flag();
     tauri::async_runtime::spawn_blocking(move || {
         render_frames_mp4_ffmpeg_sync(frames_base64, fps, output_path)
     })
     .await
     .map_err(|e| format!("Render animasi MP4 gagal: {}", e))?
+}
+
+fn can_stream_copy_concat(paths: &[String]) -> bool {
+    let Some(first_path) = paths.first() else {
+        return false;
+    };
+    let Ok(first) = probe_video_info(first_path) else {
+        return false;
+    };
+    if first.has_audio && first.audio_codec.as_deref() != Some("aac") {
+        return false;
+    }
+    for p in &paths[1..] {
+        let Ok(info) = probe_video_info(p) else {
+            return false;
+        };
+        if info.width != first.width
+            || info.height != first.height
+            || info.has_audio != first.has_audio
+            || info.audio_codec != first.audio_codec
+            || info.audio_sample_rate != first.audio_sample_rate
+            || info.audio_channels != first.audio_channels
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn concat_playlist_ffmpeg_sync(
@@ -1320,6 +1585,7 @@ pub fn concat_playlist_ffmpeg_sync(
         }
     }
 
+    let can_copy = can_stream_copy_concat(&clip_paths);
     let list_str = temp_list_path.to_string_lossy().to_string();
     let copy_args = vec![
         "-y".into(),
@@ -1336,7 +1602,7 @@ pub fn concat_playlist_ffmpeg_sync(
         output_path.clone(),
     ];
 
-    if run_ffmpeg(&copy_args).is_err() {
+    if !can_copy || run_ffmpeg(&copy_args).is_err() {
         if is_export_cancelled() {
             return Err("Ekspor dibatalkan oleh pengguna.".to_string());
         }
@@ -1391,6 +1657,7 @@ pub fn merge_source_videos_ffmpeg_sync(
     input_paths: Vec<String>,
     output_path: String,
 ) -> Result<String, String> {
+    reset_ffmpeg_cancel_flag();
     if input_paths.is_empty() {
         return Err("Daftar file video sumber kosong.".to_string());
     }
@@ -1426,6 +1693,7 @@ pub fn merge_source_videos_ffmpeg_sync(
         }
     }
 
+    let can_copy = can_stream_copy_concat(&input_paths);
     let list_str = temp_list.to_string_lossy().to_string();
     let copy_args = vec![
         "-y".into(),
@@ -1442,7 +1710,7 @@ pub fn merge_source_videos_ffmpeg_sync(
         output_path.clone(),
     ];
 
-    if run_ffmpeg(&copy_args).is_ok() {
+    if can_copy && run_ffmpeg(&copy_args).is_ok() {
         return Ok(output_path);
     }
     if is_export_cancelled() {
@@ -2186,19 +2454,32 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
             "anullsrc=channel_layout=stereo:sample_rate=44100".into(),
         ]);
     }
-    let anim_fc = format!(
-        "[0:v]trim=duration={dur:.3},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,fps=30,format=rgb24[bg];[1:v]setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,fps=30,format=rgba[fg];[bg][fg]overlay={ox}:{oy}:format=rgb:eof_action=pass,format=yuv420p[v]",
-        dur = dur_total,
-        fw = fit_w,
-        fh = fit_h,
-        w = out_w,
-        h = out_h,
-        ox = off_x,
-        oy = off_y
-    );
+    let anim_fc = if info.has_audio {
+        format!(
+            "[0:v]trim=duration={dur:.3},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,fps=30,format=rgb24[bg];[1:v]setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,fps=30,format=rgba[fg];[bg][fg]overlay={ox}:{oy}:format=rgb:eof_action=pass,format=yuv420p[v];[0:a:0]atrim=duration={dur:.3},asetpts=PTS-STARTPTS,aresample=async=1[a]",
+            dur = dur_total,
+            fw = fit_w,
+            fh = fit_h,
+            w = out_w,
+            h = out_h,
+            ox = off_x,
+            oy = off_y
+        )
+    } else {
+        format!(
+            "[0:v]trim=duration={dur:.3},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,fps=30,format=rgb24[bg];[1:v]setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,fps=30,format=rgba[fg];[bg][fg]overlay={ox}:{oy}:format=rgb:eof_action=pass,format=yuv420p[v]",
+            dur = dur_total,
+            fw = fit_w,
+            fh = fit_h,
+            w = out_w,
+            h = out_h,
+            ox = off_x,
+            oy = off_y
+        )
+    };
     anim_args.extend(["-filter_complex".into(), anim_fc, "-map".into(), "[v]".into()]);
     if info.has_audio {
-        anim_args.extend(["-map".into(), "0:a:0".into()]);
+        anim_args.extend(["-map".into(), "[a]".into()]);
     } else {
         anim_args.extend(["-map".into(), "2:a:0".into()]);
     }
@@ -2646,6 +2927,7 @@ pub async fn download_online_video_ffmpeg(
     output_path: String,
     custom_yt_dlp_path: Option<String>,
 ) -> Result<String, String> {
+    reset_ffmpeg_cancel_flag();
     let clean_url = validate_online_url(&url)?;
     ensure_parent_dir(&output_path)?;
 
@@ -2741,6 +3023,41 @@ pub async fn download_online_video_ffmpeg(
 
         if !Path::new(&out_clone).is_file() {
             return Err("Unduhan selesai tetapi file MP4 output tidak ditemukan.".to_string());
+        }
+        if let Ok(dl_info) = probe_video_info(&out_clone) {
+            if dl_info.has_audio
+                && !matches!(dl_info.audio_codec.as_deref(), Some("aac" | "mp3"))
+            {
+                let tmp_aac = format!("{}.aac_tmp.mp4", out_clone);
+                let fix_args = vec![
+                    "-y".into(),
+                    "-i".into(),
+                    out_clone.clone(),
+                    "-map".into(),
+                    "0:v:0".into(),
+                    "-map".into(),
+                    "0:a:0".into(),
+                    "-c:v".into(),
+                    "copy".into(),
+                    "-c:a".into(),
+                    "aac".into(),
+                    "-ar".into(),
+                    "44100".into(),
+                    "-ac".into(),
+                    "2".into(),
+                    "-b:a".into(),
+                    "192k".into(),
+                    "-movflags".into(),
+                    "+faststart".into(),
+                    tmp_aac.clone(),
+                ];
+                if run_ffmpeg(&fix_args).is_ok() && Path::new(&tmp_aac).is_file() {
+                    let _ = fs::remove_file(&out_clone);
+                    let _ = fs::rename(&tmp_aac, &out_clone);
+                } else {
+                    let _ = fs::remove_file(&tmp_aac);
+                }
+            }
         }
         Ok(out_clone)
     })
@@ -2922,6 +3239,7 @@ pub async fn finalize_capture_mp4_ffmpeg(
     temp_path: String,
     output_path: String,
 ) -> Result<String, String> {
+    reset_ffmpeg_cancel_flag();
     if !Path::new(&temp_path).is_file() {
         return Err(format!("File sementara rekaman tidak ditemukan: {}", temp_path));
     }
@@ -2963,27 +3281,59 @@ pub async fn finalize_capture_mp4_ffmpeg(
 
         let res = run_ffmpeg(&args);
         if res.is_err() {
-            // Fallback bila stream webcam tidak memiliki audio
-            let no_audio_args = vec![
-                "-y".into(),
-                "-fflags".into(),
-                "+genpts".into(),
-                "-i".into(),
-                t_clone.clone(),
-                "-an".into(),
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "veryfast".into(),
-                "-crf".into(),
-                "22".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-                "-movflags".into(),
-                "+faststart".into(),
-                out_clone.clone(),
-            ];
-            run_ffmpeg(&no_audio_args)?;
+            let has_audio = probe_video_info(&t_clone).map(|i| i.has_audio).unwrap_or(false);
+            let aac_retry_ok = if has_audio {
+                let sw_aac_args = vec![
+                    "-y".into(),
+                    "-fflags".into(),
+                    "+genpts".into(),
+                    "-i".into(),
+                    t_clone.clone(),
+                    "-c:v".into(),
+                    "libx264".into(),
+                    "-preset".into(),
+                    "veryfast".into(),
+                    "-crf".into(),
+                    "22".into(),
+                    "-pix_fmt".into(),
+                    "yuv420p".into(),
+                    "-c:a".into(),
+                    "aac".into(),
+                    "-ar".into(),
+                    "44100".into(),
+                    "-ac".into(),
+                    "2".into(),
+                    "-movflags".into(),
+                    "+faststart".into(),
+                    out_clone.clone(),
+                ];
+                run_ffmpeg(&sw_aac_args).is_ok()
+            } else {
+                false
+            };
+            if !aac_retry_ok {
+                // Fallback bila stream webcam benar-benar tidak memiliki audio
+                let no_audio_args = vec![
+                    "-y".into(),
+                    "-fflags".into(),
+                    "+genpts".into(),
+                    "-i".into(),
+                    t_clone.clone(),
+                    "-an".into(),
+                    "-c:v".into(),
+                    "libx264".into(),
+                    "-preset".into(),
+                    "veryfast".into(),
+                    "-crf".into(),
+                    "22".into(),
+                    "-pix_fmt".into(),
+                    "yuv420p".into(),
+                    "-movflags".into(),
+                    "+faststart".into(),
+                    out_clone.clone(),
+                ];
+                run_ffmpeg(&no_audio_args)?;
+            }
         }
 
         let _ = fs::remove_file(&t_clone);
@@ -4041,5 +4391,168 @@ DirectShow audio devices
             "resolved ffmpeg '{}' must be runnable",
             ffmpeg
         );
+    }
+
+    #[test]
+    fn test_ensure_playable_audio_converts_opus_and_skips_aac() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let dir = std::env::temp_dir().join(format!("futsaltag_audio_compat_{}", now));
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(&dir).unwrap();
+
+        let opus_mp4 = dir.join("opus_in_mp4.mp4");
+        let aac_mp4 = dir.join("aac_in_mp4.mp4");
+
+        let gen_opus = vec![
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=640x360:rate=30:duration=2".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "sine=frequency=440:sample_rate=48000:duration=2".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "libopus".into(),
+            "-b:a".into(),
+            "64k".into(),
+            opus_mp4.to_string_lossy().to_string(),
+        ];
+        run_ffmpeg(&gen_opus).expect("synthetic opus mp4 failed");
+
+        let gen_aac = vec![
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=640x360:rate=30:duration=2".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "sine=frequency=440:sample_rate=44100:duration=2".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            aac_mp4.to_string_lossy().to_string(),
+        ];
+        run_ffmpeg(&gen_aac).expect("synthetic aac mp4 failed");
+
+        let opus_info = probe_video_info(&opus_mp4.to_string_lossy()).unwrap();
+        assert_eq!(opus_info.audio_codec.as_deref(), Some("opus"));
+
+        let aac_info = probe_video_info(&aac_mp4.to_string_lossy()).unwrap();
+        assert_eq!(aac_info.audio_codec.as_deref(), Some("aac"));
+
+        let res_opus = ensure_playable_audio_video_sync(&cache_dir, &opus_mp4.to_string_lossy())
+            .expect("ensure_playable_audio_video_sync opus failed");
+        assert!(res_opus.converted);
+        let compat_info = probe_video_info(&res_opus.playable_path).unwrap();
+        assert!(compat_info.has_audio);
+        assert_eq!(compat_info.audio_codec.as_deref(), Some("aac"));
+
+        let res_aac = ensure_playable_audio_video_sync(&cache_dir, &aac_mp4.to_string_lossy())
+            .expect("ensure_playable_audio_video_sync aac failed");
+        assert!(!res_aac.converted);
+        assert_eq!(res_aac.playable_path, aac_mp4.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_merge_heterogeneous_audio_normalizes_cleanly() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let dir = std::env::temp_dir().join(format!("futsaltag_merge_het_{}", now));
+        fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("p1_48k_stereo.mp4");
+        let p2 = dir.join("p2_44k_mono.mp4");
+        let out = dir.join("merged.mp4");
+
+        run_ffmpeg(&[
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=640x360:rate=30:duration=2".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "sine=frequency=440:sample_rate=48000:duration=2".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-ar".into(),
+            "48000".into(),
+            "-ac".into(),
+            "2".into(),
+            p1.to_string_lossy().to_string(),
+        ])
+        .expect("p1 gen failed");
+
+        run_ffmpeg(&[
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=640x360:rate=30:duration=2".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "sine=frequency=880:sample_rate=44100:duration=2".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-ar".into(),
+            "44100".into(),
+            "-ac".into(),
+            "1".into(),
+            p2.to_string_lossy().to_string(),
+        ])
+        .expect("p2 gen failed");
+
+        merge_source_videos_ffmpeg_sync(
+            vec![
+                p1.to_string_lossy().to_string(),
+                p2.to_string_lossy().to_string(),
+            ],
+            out.to_string_lossy().to_string(),
+        )
+        .expect("merge heterogeneous failed");
+
+        let info = probe_video_info(&out.to_string_lossy()).unwrap();
+        assert!(info.has_audio);
+        assert_eq!(info.audio_codec.as_deref(), Some("aac"));
+        assert_eq!(info.audio_sample_rate, 44100);
+        assert_eq!(info.audio_channels, 2);
+        assert!(info.duration >= 3.5, "merged duration too short: {}", info.duration);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

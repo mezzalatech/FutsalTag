@@ -266,6 +266,16 @@
     return () => clearInterval(timer);
   });
 
+  $effect(() => {
+    const vol = projectStore.videoVolume;
+    const storeMuted = projectStore.videoMuted;
+    const slideMuted = currentSlide?.kind === 'clip' ? Boolean(currentSlide.muted) : false;
+    if (videoEl) {
+      videoEl.volume = vol;
+      videoEl.muted = storeMuted || slideMuted;
+    }
+  });
+
   // Render loop & keyboard bindings while open
   $effect(() => {
     if (!isOpen) return;
@@ -1296,6 +1306,8 @@
               bind:this={videoEl}
               src={activeSlideVideoSrc}
               crossorigin="anonymous"
+              playsinline
+              preload="auto"
               class="presenter-video"
               onloadedmetadata={syncCanvases}
               onclick={togglePlayPause}

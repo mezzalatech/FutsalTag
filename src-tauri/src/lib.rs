@@ -2,6 +2,7 @@ mod ai_tracker;
 mod cloud_sync;
 mod court_calibration;
 mod ffmpeg;
+mod media_server;
 mod player_segmentation;
 mod remote_server;
 mod whistle_detector;
@@ -378,6 +379,7 @@ pub fn run() {
             ffmpeg::export_formatted_clip_ffmpeg,
             ffmpeg::reset_ffmpeg_cancel_flag,
             ffmpeg::cancel_active_ffmpeg_export,
+            ffmpeg::ensure_playable_audio_video,
             ai_tracker::check_ai_model_status,
             ai_tracker::detect_players_in_frame_onnx,
             ai_tracker::detect_player_boxes_range_onnx,

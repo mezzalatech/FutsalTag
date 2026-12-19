@@ -512,6 +512,29 @@ export function renderDrawingsToDataUrl(
   return canvas.toDataURL('image/png');
 }
 
+export function renderDrawingsToRgba(
+  drawings: DrawingElement[],
+  width: number = 1280,
+  height: number = 720,
+  currentTime: number = 0,
+  options: RenderExportOptions = {},
+  reuseCanvas?: HTMLCanvasElement | null
+): Uint8Array | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = reuseCanvas ?? document.createElement('canvas');
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, width, height);
+  renderDrawingsToCanvas(ctx, drawings, width, height, currentTime, {
+    ...options,
+    isTransparentExport: options.isTransparentExport ?? true,
+  });
+  return new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer);
+}
+
 function drawSingleElement(
   ctx: CanvasRenderingContext2D,
   el: DrawingElement,

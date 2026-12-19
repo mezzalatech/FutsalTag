@@ -14,7 +14,16 @@ use base64::prelude::*;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, Manager};
+
+static ALLOW_APP_EXIT: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn confirm_app_exit(app: tauri::AppHandle) {
+    ALLOW_APP_EXIT.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -373,6 +382,10 @@ pub fn run() {
             cloud_sync::upload_text_cloud,
             ffmpeg::burn_telestration_clip_ffmpeg,
             ffmpeg::burn_animated_telestration_clip_ffmpeg,
+            ffmpeg::start_animated_overlay_pipe,
+            ffmpeg::write_animated_overlay_frame,
+            ffmpeg::finish_animated_overlay_pipe,
+            ffmpeg::abort_animated_overlay_pipe,
             ffmpeg::save_overlay_frame_png,
             ffmpeg::cleanup_temp_dir,
             ffmpeg::export_whatsapp_clip_ffmpeg,
@@ -399,9 +412,20 @@ pub fn run() {
             xlsx_export::export_native_xlsx,
             xlsx_export::export_roster_template_xlsx,
             xlsx_export::import_roster_file,
+            confirm_app_exit,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !ALLOW_APP_EXIT.load(Ordering::SeqCst) {
+                    if let Some(win) = app_handle.get_webview_window("main") {
+                        api.prevent_exit();
+                        let _ = win.emit("futsaltag://app-exit-requested", ());
+                    }
+                }
+            }
+        });
 }
 
 #[cfg(test)]

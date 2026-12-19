@@ -1,11 +1,13 @@
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 
@@ -2502,6 +2504,56 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
     ]);
     run_ffmpeg(&anim_args)?;
 
+    finalize_animated_moving_mp4(
+        &input_path,
+        &moving_str,
+        &output_path,
+        start_sec,
+        dur_total,
+        info.width,
+        info.height,
+        info.has_audio,
+        out_w,
+        out_h,
+        freeze_sec,
+        pause_duration,
+        freeze_overlay_base64,
+        camera_zoom,
+        voiceover_base64,
+        freeze_stops,
+        append_clean_replay,
+        speed_segments,
+        watermark,
+        now,
+        &mut cleanup,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_animated_moving_mp4(
+    input_path: &str,
+    moving_str: &str,
+    output_path: &str,
+    start_sec: f64,
+    dur_total: f64,
+    info_width: u32,
+    info_height: u32,
+    info_has_audio: bool,
+    out_w: u32,
+    out_h: u32,
+    freeze_sec: Option<f64>,
+    pause_duration: Option<f64>,
+    freeze_overlay_base64: Option<String>,
+    camera_zoom: Option<[f64; 3]>,
+    voiceover_base64: Option<String>,
+    freeze_stops: Option<Vec<FreezeStopSpec>>,
+    append_clean_replay: Option<bool>,
+    speed_segments: Option<Vec<SpeedSegmentSpec>>,
+    watermark: Option<WatermarkSpec>,
+    now: u128,
+    cleanup: &mut TempCleanup,
+) -> Result<String, String> {
+    let temp_dir = std::env::temp_dir();
     let voiceover_path = match voiceover_base64 {
         Some(ref vo) if !vo.trim().is_empty() => {
             let p = decode_base64_to_temp(vo, "futsaltag_anim_vo", "webm")?;
@@ -2527,7 +2579,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
         cleanup.0.push(pre.clone());
         pre.to_string_lossy().to_string()
     } else {
-        output_path.clone()
+        output_path.to_string()
     };
 
     let rel_speed_segs: Vec<SpeedSegmentSpec> = normalize_speed_segments(
@@ -2550,7 +2602,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
         for (idx, stop) in stops.iter().enumerate() {
             let stop_offset = (stop.time - start_sec).clamp(0.0, dur_total);
             render_partitioned_moving_slices(
-                &moving_str,
+                moving_str,
                 cursor_offset,
                 stop_offset,
                 out_w,
@@ -2559,7 +2611,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
                 &rel_speed_segs,
                 &format!("futsaltag_anim_m_{}_{}", now, idx),
                 &mut parts,
-                &mut cleanup,
+                cleanup,
             )?;
 
             let freeze_overlay_path = match stop.overlay_base64 {
@@ -2579,12 +2631,12 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
             cleanup.0.push(pf.clone());
             let pf_str = pf.to_string_lossy().to_string();
             render_freeze_segment_ffmpeg(
-                &input_path,
+                input_path,
                 stop.time,
                 stop.duration,
                 freeze_overlay_path.as_ref(),
-                info.width,
-                info.height,
+                info_width,
+                info_height,
                 out_w,
                 out_h,
                 camera_zoom,
@@ -2595,7 +2647,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
         }
 
         render_partitioned_moving_slices(
-            &moving_str,
+            moving_str,
             cursor_offset,
             dur_total,
             out_w,
@@ -2604,7 +2656,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
             &rel_speed_segs,
             &format!("futsaltag_anim_tail_{}", now),
             &mut parts,
-            &mut cleanup,
+            cleanup,
         )?;
 
         if clean_replay {
@@ -2612,13 +2664,13 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
             cleanup.0.push(p_replay.clone());
             let p_replay_str = p_replay.to_string_lossy().to_string();
             let args = build_norm_segment_args(
-                &input_path,
+                input_path,
                 &p_replay_str,
                 start_sec.max(0.0),
                 dur_total,
                 out_w,
                 out_h,
-                info.has_audio,
+                info_has_audio,
             );
             run_ffmpeg(&args)?;
             parts.push(p_replay_str);
@@ -2631,7 +2683,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
             concat_playlist_ffmpeg_sync(parts, base_out.clone(), Some(false))?;
         }
     } else {
-        fs::copy(&moving_str, &base_out)
+        fs::copy(moving_str, &base_out)
             .map_err(|e| format!("Gagal menyalin video animasi: {}", e))?;
     }
 
@@ -2658,13 +2710,413 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
             "2".into(),
             "-movflags".into(),
             "+faststart".into(),
-            output_path.clone(),
+            output_path.to_string(),
         ];
         run_ffmpeg(&mix_args)?;
     }
 
-    apply_watermark_overlay_ffmpeg(&output_path, watermark.as_ref())?;
-    Ok(output_path)
+    let out_owned = output_path.to_string();
+    apply_watermark_overlay_ffmpeg(&out_owned, watermark.as_ref())?;
+    Ok(out_owned)
+}
+
+struct AnimatedPipeSession {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stderr_handle: Option<JoinHandle<String>>,
+    moving_path: PathBuf,
+    input_path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    out_w: u32,
+    out_h: u32,
+    info_width: u32,
+    info_height: u32,
+    info_has_audio: bool,
+    expected_frame_bytes: usize,
+    frames_written: u32,
+}
+
+static ANIMATED_PIPE_SESSIONS: OnceLock<Mutex<HashMap<String, AnimatedPipeSession>>> =
+    OnceLock::new();
+
+fn animated_pipe_sessions() -> &'static Mutex<HashMap<String, AnimatedPipeSession>> {
+    ANIMATED_PIPE_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn start_animated_overlay_pipe_sync(
+    input_path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    overlay_width: u32,
+    overlay_height: u32,
+    overlay_fps: f64,
+    target_height: Option<u32>,
+) -> Result<String, String> {
+    if !Path::new(&input_path).exists() {
+        return Err(format!("File video input tidak ditemukan: {}", input_path));
+    }
+    if overlay_width == 0 || overlay_height == 0 {
+        return Err("Dimensi overlay pipe tidak valid.".to_string());
+    }
+    if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+        return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+    }
+
+    let info = probe_video_info(&input_path)?;
+    let (out_w, out_h) = target_dimensions(target_height);
+    let (fit_w, fit_h, off_x, off_y) = fit_dimensions_in_box(info.width, info.height, out_w, out_h);
+    let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
+
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let session_id = format!("pipe_{}_{}", now_nanos, std::process::id());
+    let moving_path = std::env::temp_dir().join(format!("futsaltag_pipe_moving_{}.mp4", now_nanos));
+    let moving_str = moving_path.to_string_lossy().to_string();
+
+    let dur_total = duration_sec.max(0.2);
+    let fps_val = overlay_fps.clamp(2.0, 30.0);
+    let mut anim_args = vec![
+        "-y".into(),
+        "-v".into(),
+        "error".into(),
+        "-accurate_seek".into(),
+        "-ss".into(),
+        format!("{:.3}", start_sec.max(0.0)),
+        "-i".into(),
+        input_path.clone(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "-s".into(),
+        format!("{}x{}", overlay_width, overlay_height),
+        "-framerate".into(),
+        format!("{:.3}", fps_val),
+        "-i".into(),
+        "pipe:0".into(),
+    ];
+    if !info.has_audio {
+        anim_args.extend([
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "anullsrc=channel_layout=stereo:sample_rate=44100".into(),
+        ]);
+    }
+    let anim_fc = if info.has_audio {
+        format!(
+            "[0:v]trim=duration={dur:.3},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,fps=30,format=rgb24[bg];[1:v]setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,fps=30,format=rgba[fg];[bg][fg]overlay={ox}:{oy}:format=rgb:eof_action=pass,format=yuv420p[v];[0:a:0]atrim=duration={dur:.3},asetpts=PTS-STARTPTS,aresample=async=1[a]",
+            dur = dur_total,
+            fw = fit_w,
+            fh = fit_h,
+            w = out_w,
+            h = out_h,
+            ox = off_x,
+            oy = off_y
+        )
+    } else {
+        format!(
+            "[0:v]trim=duration={dur:.3},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,pad={w}:{h}:{ox}:{oy},setsar=1,fps=30,format=rgb24[bg];[1:v]setpts=PTS-STARTPTS,scale={fw}:{fh}:flags=lanczos,fps=30,format=rgba[fg];[bg][fg]overlay={ox}:{oy}:format=rgb:eof_action=pass,format=yuv420p[v]",
+            dur = dur_total,
+            fw = fit_w,
+            fh = fit_h,
+            w = out_w,
+            h = out_h,
+            ox = off_x,
+            oy = off_y
+        )
+    };
+    anim_args.extend(["-filter_complex".into(), anim_fc, "-map".into(), "[v]".into()]);
+    if info.has_audio {
+        anim_args.extend(["-map".into(), "[a]".into()]);
+    } else {
+        anim_args.extend(["-map".into(), "2:a:0".into()]);
+    }
+    anim_args.extend(["-t".into(), format!("{:.3}", dur_total), "-c:v".into(), vcodec.into()]);
+    for f in &vflags {
+        anim_args.push((*f).into());
+    }
+    anim_args.extend([
+        "-c:a".into(),
+        "aac".into(),
+        "-ar".into(),
+        "44100".into(),
+        "-ac".into(),
+        "2".into(),
+        "-b:a".into(),
+        "128k".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        moving_str,
+    ]);
+
+    let ffmpeg = resolve_bin("ffmpeg");
+    let mut child = silent_command(&ffmpeg)
+        .args(&anim_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Gagal memulai pipe FFmpeg ({}): {}", ffmpeg, e))?;
+
+    let stdin = child.stdin.take();
+    let stderr_handle = child.stderr.take().map(|err| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let mut reader = BufReader::new(err);
+            let _ = reader.read_to_string(&mut buf);
+            buf
+        })
+    });
+
+    let expected_frame_bytes = (overlay_width as usize)
+        .checked_mul(overlay_height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "Ukuran frame overlay melebihi batas.".to_string())?;
+
+    let session = AnimatedPipeSession {
+        child,
+        stdin,
+        stderr_handle,
+        moving_path,
+        input_path,
+        start_sec,
+        duration_sec: dur_total,
+        out_w,
+        out_h,
+        info_width: info.width,
+        info_height: info.height,
+        info_has_audio: info.has_audio,
+        expected_frame_bytes,
+        frames_written: 0,
+    };
+
+    let mut map = animated_pipe_sessions()
+        .lock()
+        .map_err(|_| "Session pipe terkunci.".to_string())?;
+    map.insert(session_id.clone(), session);
+    Ok(session_id)
+}
+
+pub fn write_animated_overlay_frame_sync(session_id: &str, bytes: &[u8]) -> Result<(), String> {
+    if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+        return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+    }
+    let mut map = animated_pipe_sessions()
+        .lock()
+        .map_err(|_| "Session pipe terkunci.".to_string())?;
+    let session = map
+        .get_mut(session_id)
+        .ok_or_else(|| format!("Session pipe '{}' tidak ditemukan.", session_id))?;
+    if bytes.len() != session.expected_frame_bytes {
+        return Err(format!(
+            "Ukuran frame RGBA tidak cocok: {} byte (harus {} byte).",
+            bytes.len(),
+            session.expected_frame_bytes
+        ));
+    }
+    let stdin = session
+        .stdin
+        .as_mut()
+        .ok_or_else(|| "Stdin pipe FFmpeg sudah ditutup.".to_string())?;
+    stdin
+        .write_all(bytes)
+        .map_err(|e| format!("Gagal menulis frame RGBA ke pipe FFmpeg: {}", e))?;
+    session.frames_written = session.frames_written.saturating_add(1);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn finish_animated_overlay_pipe_sync(
+    session_id: String,
+    output_path: String,
+    freeze_sec: Option<f64>,
+    pause_duration: Option<f64>,
+    freeze_overlay_base64: Option<String>,
+    camera_zoom: Option<[f64; 3]>,
+    voiceover_base64: Option<String>,
+    freeze_stops: Option<Vec<FreezeStopSpec>>,
+    append_clean_replay: Option<bool>,
+    speed_segments: Option<Vec<SpeedSegmentSpec>>,
+    watermark: Option<WatermarkSpec>,
+) -> Result<String, String> {
+    let mut session = {
+        let mut map = animated_pipe_sessions()
+            .lock()
+            .map_err(|_| "Session pipe terkunci.".to_string())?;
+        map.remove(&session_id)
+            .ok_or_else(|| format!("Session pipe '{}' tidak ditemukan.", session_id))?
+    };
+
+    let mut cleanup = TempCleanup(vec![session.moving_path.clone()]);
+    drop(session.stdin.take());
+
+    let status = loop {
+        if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+            let _ = session.child.kill();
+            let _ = session.child.wait();
+            if let Some(h) = session.stderr_handle.take() {
+                let _ = h.join();
+            }
+            return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+        }
+        match session.child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(format!("Gagal memantau pipe FFmpeg: {}", e)),
+        }
+    };
+
+    let stderr_txt = session
+        .stderr_handle
+        .take()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    if !status.success() {
+        let tail: Vec<&str> = stderr_txt.lines().rev().take(8).collect();
+        let summary = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+        return Err(format!("Pipe FFmpeg gagal: {}", summary));
+    }
+    if session.frames_written == 0 {
+        return Err("Tidak ada frame overlay yang dikirim ke pipe FFmpeg.".to_string());
+    }
+
+    ensure_parent_dir(&output_path)?;
+    let moving_str = session.moving_path.to_string_lossy().to_string();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+
+    finalize_animated_moving_mp4(
+        &session.input_path,
+        &moving_str,
+        &output_path,
+        session.start_sec,
+        session.duration_sec,
+        session.info_width,
+        session.info_height,
+        session.info_has_audio,
+        session.out_w,
+        session.out_h,
+        freeze_sec,
+        pause_duration,
+        freeze_overlay_base64,
+        camera_zoom,
+        voiceover_base64,
+        freeze_stops,
+        append_clean_replay,
+        speed_segments,
+        watermark,
+        now,
+        &mut cleanup,
+    )
+}
+
+pub fn abort_animated_overlay_pipe_sync(session_id: &str) {
+    let session = animated_pipe_sessions()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(session_id));
+    if let Some(mut s) = session {
+        drop(s.stdin.take());
+        let _ = s.child.kill();
+        let _ = s.child.wait();
+        if let Some(h) = s.stderr_handle.take() {
+            let _ = h.join();
+        }
+        let _ = fs::remove_file(&s.moving_path);
+    }
+}
+
+#[tauri::command]
+pub async fn start_animated_overlay_pipe(
+    input_path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    overlay_width: u32,
+    overlay_height: u32,
+    overlay_fps: f64,
+    target_height: Option<u32>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        start_animated_overlay_pipe_sync(
+            input_path,
+            start_sec,
+            duration_sec,
+            overlay_width,
+            overlay_height,
+            overlay_fps,
+            target_height,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task mulai pipe FFmpeg gagal: {}", e))?
+}
+
+#[tauri::command]
+pub async fn write_animated_overlay_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let session_id = request
+        .headers()
+        .get("x-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Header x-session-id tidak ditemukan.".to_string())?;
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(data) => data.clone(),
+        _ => return Err("Body frame overlay harus berupa raw binary RGBA.".to_string()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        write_animated_overlay_frame_sync(&session_id, &bytes)
+    })
+    .await
+    .map_err(|e| format!("Task tulis frame pipe gagal: {}", e))?
+}
+
+#[tauri::command]
+pub async fn finish_animated_overlay_pipe(
+    session_id: String,
+    output_path: String,
+    freeze_sec: Option<f64>,
+    pause_duration: Option<f64>,
+    freeze_overlay_base64: Option<String>,
+    camera_zoom: Option<[f64; 3]>,
+    voiceover_base64: Option<String>,
+    freeze_stops: Option<Vec<FreezeStopSpec>>,
+    append_clean_replay: Option<bool>,
+    speed_segments: Option<Vec<SpeedSegmentSpec>>,
+    watermark: Option<WatermarkSpec>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        finish_animated_overlay_pipe_sync(
+            session_id,
+            output_path,
+            freeze_sec,
+            pause_duration,
+            freeze_overlay_base64,
+            camera_zoom,
+            voiceover_base64,
+            freeze_stops,
+            append_clean_replay,
+            speed_segments,
+            watermark,
+        )
+    })
+    .await
+    .map_err(|e| format!("Task selesai pipe FFmpeg gagal: {}", e))?
+}
+
+#[tauri::command]
+pub async fn abort_animated_overlay_pipe(session_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        abort_animated_overlay_pipe_sync(&session_id);
+    })
+    .await
+    .map_err(|e| format!("Task batal pipe FFmpeg gagal: {}", e))
 }
 
 #[tauri::command]
@@ -3504,44 +3956,75 @@ pub async fn stop_dshow_capture_ffmpeg(output_path: String) -> Result<String, St
     .map_err(|e| format!("Task penghentian capture DirectShow terhenti: {}", e))?
 }
 
-pub fn extract_rgb_frames(
+fn preferred_hwaccel() -> Option<&'static str> {
+    if std::env::var("FUTSALTAG_FFMPEG_CPU_DECODE").ok().as_deref() == Some("1") {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Some("videotoolbox");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return Some("d3d11va");
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+fn build_extract_rgb_args(
     input_path: &str,
     start_sec: f64,
-    end_sec: f64,
-    fps: f64,
+    dur: f64,
+    sample_fps: f64,
     out_w: u32,
     out_h: u32,
-) -> Result<Vec<(f64, Vec<u8>)>, String> {
-    if !Path::new(input_path).exists() {
-        return Err(format!("File video tidak ditemukan: {}", input_path));
+    hwaccel: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["-v".to_string(), "error".to_string()];
+    if let Some(mode) = hwaccel {
+        args.push("-hwaccel".to_string());
+        args.push(mode.to_string());
     }
-    let dur = (end_sec - start_sec).max(0.2);
-    let sample_fps = fps.clamp(1.0, 30.0);
+    args.extend([
+        "-accurate_seek".to_string(),
+        "-ss".to_string(),
+        format!("{:.3}", start_sec.max(0.0)),
+        "-i".to_string(),
+        input_path.to_string(),
+        "-t".to_string(),
+        format!("{:.3}", dur),
+        "-vf".to_string(),
+        format!(
+            "setpts=PTS-STARTPTS,fps={:.3}:start_time=0:round=near,scale={}:{}",
+            sample_fps, out_w, out_h
+        ),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "-pix_fmt".to_string(),
+        "rgb24".to_string(),
+        "-".to_string(),
+    ]);
+    args
+}
+
+fn run_extract_rgb_frames_once(
+    input_path: &str,
+    start_sec: f64,
+    dur: f64,
+    sample_fps: f64,
+    out_w: u32,
+    out_h: u32,
+    hwaccel: Option<&str>,
+) -> Result<Vec<(f64, Vec<u8>)>, String> {
     let frame_bytes = (out_w * out_h * 3) as usize;
     let ffmpeg = resolve_bin("ffmpeg");
+    let args = build_extract_rgb_args(input_path, start_sec, dur, sample_fps, out_w, out_h, hwaccel);
 
     let mut child = silent_command(&ffmpeg)
-        .args([
-            "-v",
-            "error",
-            "-accurate_seek",
-            "-ss",
-            &format!("{:.3}", start_sec.max(0.0)),
-            "-i",
-            input_path,
-            "-t",
-            &format!("{:.3}", dur),
-            "-vf",
-            &format!(
-                "setpts=PTS-STARTPTS,fps={:.3}:start_time=0:round=near,scale={}:{}",
-                sample_fps, out_w, out_h
-            ),
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-",
-        ])
+        .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -3573,6 +4056,32 @@ pub fn extract_rgb_frames(
         frames.push((t, chunk.to_vec()));
     }
     Ok(frames)
+}
+
+pub fn extract_rgb_frames(
+    input_path: &str,
+    start_sec: f64,
+    end_sec: f64,
+    fps: f64,
+    out_w: u32,
+    out_h: u32,
+) -> Result<Vec<(f64, Vec<u8>)>, String> {
+    if !Path::new(input_path).exists() {
+        return Err(format!("File video tidak ditemukan: {}", input_path));
+    }
+    let dur = (end_sec - start_sec).max(0.2);
+    let sample_fps = fps.clamp(1.0, 30.0);
+
+    if let Some(hw) = preferred_hwaccel() {
+        if let Ok(frames) =
+            run_extract_rgb_frames_once(input_path, start_sec, dur, sample_fps, out_w, out_h, Some(hw))
+        {
+            if !frames.is_empty() {
+                return Ok(frames);
+            }
+        }
+    }
+    run_extract_rgb_frames_once(input_path, start_sec, dur, sample_fps, out_w, out_h, None)
 }
 
 #[cfg(test)]
@@ -4554,5 +5063,129 @@ DirectShow audio devices
         assert!(info.duration >= 3.5, "merged duration too short: {}", info.duration);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_animated_overlay_pipe_streaming_and_validation() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let src_mp4 = std::env::temp_dir().join(format!("futsaltag_pipe_src_{}.mp4", now));
+        let out_mp4 = std::env::temp_dir().join(format!("futsaltag_pipe_out_{}.mp4", now));
+        let _cleanup = TempCleanup(vec![src_mp4.clone(), out_mp4.clone()]);
+
+        run_ffmpeg(&[
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=1280x720:rate=30:duration=1".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "sine=frequency=440:sample_rate=44100:duration=1".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            src_mp4.to_string_lossy().to_string(),
+        ])
+        .expect("pipe test src generation failed");
+
+        let sid = start_animated_overlay_pipe_sync(
+            src_mp4.to_string_lossy().to_string(),
+            0.0,
+            1.0,
+            640,
+            360,
+            10.0,
+            Some(720),
+        )
+        .expect("start_animated_overlay_pipe_sync failed");
+
+        assert!(
+            write_animated_overlay_frame_sync(&sid, &[0u8; 128]).is_err(),
+            "mismatched RGBA byte size must fail"
+        );
+
+        let mut frame = vec![0u8; 640 * 360 * 4];
+        for px in frame.chunks_exact_mut(4).take(640 * 20) {
+            px[0] = 0;
+            px[1] = 240;
+            px[2] = 255;
+            px[3] = 200;
+        }
+        for _ in 0..10 {
+            write_animated_overlay_frame_sync(&sid, &frame)
+                .expect("write_animated_overlay_frame_sync failed");
+        }
+
+        let final_path = finish_animated_overlay_pipe_sync(
+            sid,
+            out_mp4.to_string_lossy().to_string(),
+            None,
+            Some(0.0),
+            None,
+            None,
+            None,
+            None,
+            Some(false),
+            None,
+            None,
+        )
+        .expect("finish_animated_overlay_pipe_sync failed");
+
+        let info = probe_video_info(&final_path).expect("probe pipe output failed");
+        assert_eq!(info.width, 1280);
+        assert_eq!(info.height, 720);
+        assert!(info.has_audio);
+        assert!(info.duration >= 0.8, "pipe output too short: {}", info.duration);
+    }
+
+    #[test]
+    fn test_extract_rgb_frames_with_hwaccel_and_fallback() {
+        let hw_args = build_extract_rgb_args("sample.mp4", 1.0, 2.0, 10.0, 320, 180, Some("videotoolbox"));
+        let hw_idx = hw_args.iter().position(|a| a == "-hwaccel").expect("missing -hwaccel");
+        let in_idx = hw_args.iter().position(|a| a == "-i").expect("missing -i");
+        assert!(hw_idx < in_idx);
+        assert_eq!(hw_args[hw_idx + 1], "videotoolbox");
+
+        let cpu_args = build_extract_rgb_args("sample.mp4", 1.0, 2.0, 10.0, 320, 180, None);
+        assert!(!cpu_args.iter().any(|a| a == "-hwaccel"));
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let src_mp4 = std::env::temp_dir().join(format!("futsaltag_hwdecode_{}.mp4", now));
+        let _cleanup = TempCleanup(vec![src_mp4.clone()]);
+
+        run_ffmpeg(&[
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=640x360:rate=30:duration=1".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            src_mp4.to_string_lossy().to_string(),
+        ])
+        .expect("hwdecode test src generation failed");
+
+        let frames = extract_rgb_frames(&src_mp4.to_string_lossy(), 0.0, 1.0, 5.0, 320, 180)
+            .expect("extract_rgb_frames failed");
+        assert!(frames.len() >= 4, "expected >=4 frames, got {}", frames.len());
+        for (_, buf) in &frames {
+            assert_eq!(buf.len(), 320 * 180 * 3);
+        }
     }
 }

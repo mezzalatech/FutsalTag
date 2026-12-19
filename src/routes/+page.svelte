@@ -235,45 +235,61 @@
     };
     let disposed = false;
     let unlistenClose: (() => void) | null = null;
+    let unlistenExit: (() => void) | null = null;
     let isHandlingClose = false;
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-      // shortcut: macOS Cmd+Q triggers RunEvent::ExitRequested and bypasses onCloseRequested; add a Rust ExitRequested bridge if Cmd+Q confirmation is also needed.
+      const confirmProceedToClose = async (): Promise<boolean> => {
+        if (isHandlingClose) return false;
+        projectStore.flushPendingEdits();
+        const hasWork = projectStore.tags.length > 0 || Boolean(projectStore.videoSrc);
+        if (!projectStore.hasUnsavedChanges || !hasWork) return true;
+
+        isHandlingClose = true;
+        try {
+          const { confirm: tauriConfirm } = await import("@tauri-apps/plugin-dialog");
+          return await tauriConfirm(
+            `Proyek "${projectStore.videoTitle}" memiliki perubahan yang belum disimpan.\n\nTutup aplikasi tanpa menyimpan?`,
+            {
+              title: "Perubahan Belum Disimpan",
+              kind: "warning",
+              okLabel: "Tutup Tanpa Simpan",
+              cancelLabel: "Batal",
+            },
+          );
+        } catch {
+          return true; // Never trap user if dialog fails
+        } finally {
+          isHandlingClose = false;
+        }
+      };
+
       import("@tauri-apps/api/window")
         .then(async ({ getCurrentWindow }) => {
           const unlisten = await getCurrentWindow().onCloseRequested(async (event) => {
-            if (isHandlingClose) {
+            if (!(await confirmProceedToClose())) {
               event.preventDefault();
-              return;
-            }
-            projectStore.flushPendingEdits();
-            const hasWork = projectStore.tags.length > 0 || Boolean(projectStore.videoSrc);
-            if (!projectStore.hasUnsavedChanges || !hasWork) return;
-
-            isHandlingClose = true;
-            try {
-              const { confirm: tauriConfirm } = await import("@tauri-apps/plugin-dialog");
-              const shouldClose = await tauriConfirm(
-                `Proyek "${projectStore.videoTitle}" memiliki perubahan yang belum disimpan.\n\nTutup aplikasi tanpa menyimpan?`,
-                {
-                  title: "Perubahan Belum Disimpan",
-                  kind: "warning",
-                  okLabel: "Tutup Tanpa Simpan",
-                  cancelLabel: "Batal",
-                },
-              );
-              if (!shouldClose) {
-                event.preventDefault();
-              }
-            } catch {
-              // Never trap the user with an unclosable window if dialog fails
-            } finally {
-              isHandlingClose = false;
             }
           });
           if (disposed) {
             unlisten();
           } else {
             unlistenClose = unlisten;
+          }
+        })
+        .catch(() => {});
+
+      import("@tauri-apps/api/event")
+        .then(async ({ listen }) => {
+          const unlisten = await listen("futsaltag://app-exit-requested", async () => {
+            if (await confirmProceedToClose()) {
+              const { invoke } = await import("@tauri-apps/api/core");
+              await invoke("confirm_app_exit").catch(() => {});
+            }
+          });
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenExit = unlisten;
           }
         })
         .catch(() => {});
@@ -285,6 +301,7 @@
     return () => {
       disposed = true;
       unlistenClose?.();
+      unlistenExit?.();
       clearTimeout(updateTimer);
       clearInterval(timer);
       window.removeEventListener("beforeunload", onBeforeUnload);

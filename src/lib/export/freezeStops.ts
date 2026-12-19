@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { ChromaFloorConfig, FreezeStop, SpeedSegment, VideoTagEvent } from '$lib/types';
-import { renderDrawingsToDataUrl } from '$lib/export/telestrationRenderer';
+import { renderDrawingsToDataUrl, renderDrawingsToRgba } from '$lib/export/telestrationRenderer';
+import type { WatermarkExportPayload } from '$lib/export/watermark';
 
 export interface FreezeStopExportPayload {
   time: number;
@@ -172,6 +173,114 @@ export async function exportAnimatedTelestrationFrames(opts: {
     return { seqDir, overlayFps };
   } catch (err) {
     await invoke('cleanup_temp_dir', { dirPath: seqDir }).catch(() => {});
+    throw err;
+  }
+}
+
+export async function burnAnimatedTelestrationPipe(opts: {
+  inputPath: string;
+  outputPath: string;
+  startSec: number;
+  durationSec: number;
+  overlayWidth: number;
+  overlayHeight: number;
+  overlayFps: number;
+  targetHeight: number | null;
+  freezeSec: number | null;
+  pauseDuration: number;
+  freezeOverlayBase64: string | null;
+  cameraZoom?: [number, number, number] | null;
+  voiceoverBase64?: string | null;
+  freezeStops?: FreezeStopExportPayload[] | null;
+  appendCleanReplay?: boolean;
+  speedSegments?: SpeedSegmentExportPayload[] | null;
+  watermark?: WatermarkExportPayload | null;
+  renderFrameRgba?: (
+    frameIdx: number,
+    t: number,
+    canvas: HTMLCanvasElement
+  ) => Uint8Array | null | Promise<Uint8Array | null>;
+  tag?: Pick<
+    VideoTagEvent,
+    'startTime' | 'endTime' | 'drawings' | 'voiceoverTranscript' | 'subtitleCues' | 'burnSubtitle'
+  >;
+  chromaConfig?: ChromaFloorConfig | null;
+  isCancelled?: () => boolean;
+  onProgress?: (frameIdx: number, totalFrames: number) => void | Promise<void>;
+}): Promise<string> {
+  const dur = Math.max(0.4, opts.durationSec);
+  const fps = opts.overlayFps;
+  const totalFrames = Math.max(2, Math.ceil(dur * fps));
+  const sessionId = await invoke<string>('start_animated_overlay_pipe', {
+    inputPath: opts.inputPath,
+    startSec: opts.startSec,
+    durationSec: dur,
+    overlayWidth: opts.overlayWidth,
+    overlayHeight: opts.overlayHeight,
+    overlayFps: fps,
+    targetHeight: opts.targetHeight,
+  });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = opts.overlayWidth;
+  canvas.height = opts.overlayHeight;
+
+  try {
+    for (let fi = 0; fi < totalFrames; fi++) {
+      if (opts.isCancelled?.()) {
+        throw new Error('Ekspor dibatalkan oleh pengguna.');
+      }
+      const endSec = opts.startSec + dur;
+      const t = Math.min(endSec, opts.startSec + fi / fps);
+      if (fi % 4 === 0) {
+        await new Promise<void>((r) => setTimeout(r, 0));
+      }
+      await opts.onProgress?.(fi, totalFrames);
+
+      let rgba: Uint8Array | null = null;
+      if (opts.renderFrameRgba) {
+        rgba = await opts.renderFrameRgba(fi, t, canvas);
+      } else if (opts.tag) {
+        rgba = renderDrawingsToRgba(
+          opts.tag.drawings || [],
+          opts.overlayWidth,
+          opts.overlayHeight,
+          t,
+          {
+            chromaConfig: opts.chromaConfig,
+            clipStartTime: opts.tag.startTime,
+            clipEndTime: opts.tag.endTime,
+            subtitleText: opts.tag.voiceoverTranscript,
+            subtitleCues: opts.tag.subtitleCues,
+            burnSubtitle: opts.tag.burnSubtitle,
+          },
+          canvas
+        );
+      }
+      if (!rgba) {
+        throw new Error(`Gagal merender frame overlay RGBA #${fi + 1}.`);
+      }
+
+      await invoke('write_animated_overlay_frame', rgba, {
+        headers: { 'x-session-id': sessionId },
+      });
+    }
+
+    return await invoke<string>('finish_animated_overlay_pipe', {
+      sessionId,
+      outputPath: opts.outputPath,
+      freezeSec: opts.freezeSec,
+      pauseDuration: opts.pauseDuration,
+      freezeOverlayBase64: opts.freezeOverlayBase64,
+      cameraZoom: opts.cameraZoom ?? null,
+      voiceoverBase64: opts.voiceoverBase64 ?? null,
+      freezeStops: opts.freezeStops && opts.freezeStops.length > 0 ? opts.freezeStops : null,
+      appendCleanReplay: opts.appendCleanReplay ?? false,
+      speedSegments: opts.speedSegments && opts.speedSegments.length > 0 ? opts.speedSegments : null,
+      watermark: opts.watermark ?? null,
+    });
+  } catch (err) {
+    await invoke('abort_animated_overlay_pipe', { sessionId }).catch(() => {});
     throw err;
   }
 }

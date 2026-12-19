@@ -7,7 +7,7 @@
     getEffectiveFreezeStopsForTag,
     toSpeedSegmentsExportPayload,
     estimateClipRenderedDuration,
-    exportAnimatedTelestrationFrames,
+    burnAnimatedTelestrationPipe,
     type FreezeStopExportPayload,
   } from '$lib/export/freezeStops';
   import { buildWatermarkExportPayload } from '$lib/export/watermark';
@@ -194,7 +194,26 @@
           hasDrawings && hasAnimatedTelestration(drawings, clip.startTime, clip.endTime);
 
         if (isAnimated) {
-          const { seqDir, overlayFps } = await exportAnimatedTelestrationFrames({
+          const clipDur = Math.max(0.2, clip.endTime - clip.startTime);
+          const zoomTarget = drawings.find((d) => d.cameraZoomTarget)?.cameraZoomTarget;
+          await burnAnimatedTelestrationPipe({
+            inputPath: projectStore.videoFilePath,
+            outputPath: tempPath,
+            startSec: clip.startTime,
+            durationSec: clipDur,
+            overlayWidth: 1280,
+            overlayHeight: 720,
+            overlayFps: clipDur <= 15 ? 15 : 12,
+            targetHeight: 720,
+            freezeSec,
+            pauseDuration: effectiveStops[0]?.duration ?? clip.pauseDuration ?? 3.0,
+            freezeOverlayBase64: freezeStopsPayload[0]?.overlay_base64 ?? null,
+            cameraZoom: zoomTarget ? [zoomTarget.x, zoomTarget.y, zoomTarget.scale] : null,
+            voiceoverBase64,
+            freezeStops: freezeStopsPayload.length > 0 ? freezeStopsPayload : null,
+            appendCleanReplay,
+            speedSegments: speedSegmentsPayload.length > 0 ? speedSegmentsPayload : null,
+            watermark: watermarkPayload,
             tag: {
               startTime: clip.startTime,
               endTime: clip.endTime,
@@ -203,34 +222,8 @@
               subtitleCues: clip.subtitleCues,
               burnSubtitle: clip.burnSubtitle,
             },
-            width: 1280,
-            height: 720,
             chromaConfig: projectStore.chromaFloorConfig,
-            prefix: 'futsaltag_wa_anim',
           });
-          try {
-            const zoomTarget = drawings.find((d) => d.cameraZoomTarget)?.cameraZoomTarget;
-            await invoke<string>('burn_animated_telestration_clip_ffmpeg', {
-              inputPath: projectStore.videoFilePath,
-              outputPath: tempPath,
-              startSec: clip.startTime,
-              durationSec: Math.max(0.2, clip.endTime - clip.startTime),
-              overlayFramesDir: seqDir,
-              overlayFps,
-              freezeSec,
-              pauseDuration: effectiveStops[0]?.duration ?? clip.pauseDuration ?? 3.0,
-              freezeOverlayBase64: freezeStopsPayload[0]?.overlay_base64 ?? null,
-              cameraZoom: zoomTarget ? [zoomTarget.x, zoomTarget.y, zoomTarget.scale] : null,
-              voiceoverBase64,
-              targetHeight: 720,
-              freezeStops: freezeStopsPayload.length > 0 ? freezeStopsPayload : null,
-              appendCleanReplay,
-              speedSegments: speedSegmentsPayload.length > 0 ? speedSegmentsPayload : null,
-              watermark: watermarkPayload,
-            });
-          } finally {
-            await invoke('cleanup_temp_dir', { dirPath: seqDir }).catch(() => {});
-          }
         } else {
           await invoke<string>('export_whatsapp_clip_ffmpeg', {
             inputPath: projectStore.videoFilePath,

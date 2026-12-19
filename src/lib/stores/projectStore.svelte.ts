@@ -330,8 +330,32 @@ class ProjectStore {
     this.persistVideoAudio();
   }
 
+  private fastAutoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private isAutoSaving = false;
+
+  private clearFastAutoSaveTimer() {
+    if (this.fastAutoSaveTimer) {
+      clearTimeout(this.fastAutoSaveTimer);
+      this.fastAutoSaveTimer = null;
+    }
+  }
+
+  private scheduleFastAutoSave() {
+    if (typeof window === 'undefined') return;
+    this.clearFastAutoSaveTimer();
+    this.fastAutoSaveTimer = setTimeout(() => {
+      this.fastAutoSaveTimer = null;
+      this.runAutoSave().catch(() => {});
+    }, 4000);
+  }
+
+  notifyPendingEdit() {
+    this.scheduleFastAutoSave();
+  }
+
   markDirty() {
     this.hasUnsavedChanges = true;
+    this.scheduleFastAutoSave();
   }
 
   private pendingEditFlushers = new Set<() => void>();
@@ -1091,6 +1115,7 @@ class ProjectStore {
     this.currentProjectFilePath = null;
     this.videoMissing = false;
     this.hasUnsavedChanges = false;
+    this.clearFastAutoSaveTimer();
     this.secondaryAngles = [];
     this.activeAngleId = 'main';
     this.angleViewMode = 'single';
@@ -1320,6 +1345,7 @@ class ProjectStore {
     this.currentProjectFilePath = null;
     this.videoMissing = false;
     this.hasUnsavedChanges = false;
+    this.clearFastAutoSaveTimer();
     this.matchKind = 'match';
     this.competitionName = 'Pro Futsal League (Demo)';
     this.secondaryAngles = [];
@@ -2044,6 +2070,7 @@ class ProjectStore {
       await invoke<string>('save_project_file', { filePath: targetPath, content: json });
       this.currentProjectFilePath = targetPath;
       this.hasUnsavedChanges = false;
+      this.clearFastAutoSaveTimer();
       await this.clearAutoSave();
       this.recordRecentProject(targetPath);
       if (this.matchLibraryFolder) {
@@ -2054,6 +2081,7 @@ class ProjectStore {
 
     this.downloadProjectFile(safeName);
     this.hasUnsavedChanges = false;
+    this.clearFastAutoSaveTimer();
     await this.clearAutoSave();
     return `${safeName}.futsal`;
   }
@@ -2567,9 +2595,12 @@ class ProjectStore {
   }
 
   async runAutoSave(): Promise<boolean> {
-    this.flushPendingEdits();
-    if (!this.hasUnsavedChanges || (this.tags.length === 0 && !this.videoSrc)) return false;
+    if (this.isAutoSaving) return false;
+    this.isAutoSaving = true;
     try {
+      this.clearFastAutoSaveTimer();
+      this.flushPendingEdits();
+      if (!this.hasUnsavedChanges || (this.tags.length === 0 && !this.videoSrc)) return false;
       const json = this.exportProjectJson();
       if (isTauriDesktop() && this.currentProjectFilePath) {
         await invoke<string>('save_project_file', {
@@ -2596,6 +2627,8 @@ class ProjectStore {
       return true;
     } catch {
       return false;
+    } finally {
+      this.isAutoSaving = false;
     }
   }
 
@@ -2696,6 +2729,7 @@ class ProjectStore {
     this.competitionName = '';
     this.videoMissing = false;
     this.hasUnsavedChanges = false;
+    this.clearFastAutoSaveTimer();
     this.secondaryAngles = [];
     this.activeAngleId = 'main';
     this.angleViewMode = 'single';

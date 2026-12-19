@@ -13,7 +13,7 @@
   import {
     getEffectiveFreezeStopsForTag,
     toSpeedSegmentsExportPayload,
-    exportAnimatedTelestrationFrames,
+    burnAnimatedTelestrationPipe,
     type FreezeStopExportPayload,
   } from "$lib/export/freezeStops";
   import { buildWatermarkExportPayload } from "$lib/export/watermark";
@@ -1141,40 +1141,30 @@
           const isAnimated =
             hasDrawings && hasAnimatedTelestration(tag.drawings || [], tag.startTime, tag.endTime);
           if (isAnimated) {
-            const { seqDir, overlayFps } = await exportAnimatedTelestrationFrames({
+            await burnAnimatedTelestrationPipe({
+              inputPath: path,
+              outputPath: outPath,
+              startSec: tag.startTime,
+              durationSec: clipDur,
+              overlayWidth: 1280,
+              overlayHeight: 720,
+              overlayFps: clipDur <= 15 ? 15 : 12,
+              targetHeight: 720,
+              freezeSec,
+              pauseDuration:
+                effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
+              freezeOverlayBase64:
+                freezeStopsPayload[0]?.overlay_base64 ?? null,
+              voiceoverBase64: tag.voiceoverAudioBase64 || null,
+              freezeStops:
+                freezeStopsPayload.length > 0 ? freezeStopsPayload : null,
+              appendCleanReplay,
+              speedSegments:
+                speedSegmentsPayload.length > 0 ? speedSegmentsPayload : null,
+              watermark: watermarkPayload,
               tag,
-              width: 1280,
-              height: 720,
               chromaConfig: projectStore.chromaFloorConfig,
-              prefix: "futsaltag_batch_anim",
             });
-            try {
-              await invoke<string>("burn_animated_telestration_clip_ffmpeg", {
-                inputPath: path,
-                outputPath: outPath,
-                startSec: tag.startTime,
-                durationSec: clipDur,
-                overlayFramesDir: seqDir,
-                overlayFps,
-                freezeSec,
-                pauseDuration:
-                  effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
-                freezeOverlayBase64:
-                  freezeStopsPayload[0]?.overlay_base64 ?? null,
-                voiceoverBase64: tag.voiceoverAudioBase64 || null,
-                targetHeight: 720,
-                freezeStops:
-                  freezeStopsPayload.length > 0 ? freezeStopsPayload : null,
-                appendCleanReplay,
-                speedSegments:
-                  speedSegmentsPayload.length > 0 ? speedSegmentsPayload : null,
-                watermark: watermarkPayload,
-              });
-            } finally {
-              await invoke("cleanup_temp_dir", { dirPath: seqDir }).catch(
-                () => {},
-              );
-            }
           } else {
             await invoke<string>("burn_telestration_clip_ffmpeg", {
               inputPath: path,
@@ -1337,40 +1327,30 @@
         if (isAnimated) {
           const animW = Math.min(renderW, 1280);
           const animH = Math.min(renderH, 720);
-          const { seqDir, overlayFps } = await exportAnimatedTelestrationFrames({
+          await burnAnimatedTelestrationPipe({
+            inputPath: path,
+            outputPath: burnTarget,
+            startSec: tag.startTime,
+            durationSec: clipDur,
+            overlayWidth: animW,
+            overlayHeight: animH,
+            overlayFps: clipDur <= 15 ? 15 : 12,
+            targetHeight,
+            freezeSec,
+            pauseDuration:
+              effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
+            freezeOverlayBase64:
+              freezeStopsPayload[0]?.overlay_base64 ?? null,
+            voiceoverBase64: useTel ? tag.voiceoverAudioBase64 || null : null,
+            freezeStops:
+              freezeStopsPayload.length > 0 ? freezeStopsPayload : null,
+            appendCleanReplay,
+            speedSegments:
+              speedSegmentsPayload.length > 0 ? speedSegmentsPayload : null,
+            watermark: passWatermark,
             tag,
-            width: animW,
-            height: animH,
             chromaConfig: projectStore.chromaFloorConfig,
-            prefix: "futsaltag_qe_anim",
           });
-          try {
-            await invoke<string>("burn_animated_telestration_clip_ffmpeg", {
-              inputPath: path,
-              outputPath: burnTarget,
-              startSec: tag.startTime,
-              durationSec: clipDur,
-              overlayFramesDir: seqDir,
-              overlayFps,
-              freezeSec,
-              pauseDuration:
-                effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
-              freezeOverlayBase64:
-                freezeStopsPayload[0]?.overlay_base64 ?? null,
-              voiceoverBase64: useTel ? tag.voiceoverAudioBase64 || null : null,
-              targetHeight,
-              freezeStops:
-                freezeStopsPayload.length > 0 ? freezeStopsPayload : null,
-              appendCleanReplay,
-              speedSegments:
-                speedSegmentsPayload.length > 0 ? speedSegmentsPayload : null,
-              watermark: passWatermark,
-            });
-          } finally {
-            await invoke("cleanup_temp_dir", { dirPath: seqDir }).catch(
-              () => {},
-            );
-          }
         } else {
           await invoke<string>("burn_telestration_clip_ffmpeg", {
             inputPath: path,

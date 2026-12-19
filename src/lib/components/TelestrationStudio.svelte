@@ -23,7 +23,10 @@
     SpeedSegment,
   } from "$lib/types";
   import { buildWatermarkExportPayload } from "$lib/export/watermark";
-  import { toSpeedSegmentsExportPayload } from "$lib/export/freezeStops";
+  import {
+    toSpeedSegmentsExportPayload,
+    burnAnimatedTelestrationPipe,
+  } from "$lib/export/freezeStops";
   import {
     runMultiPlayerAutoTracking,
     checkAiModelStatus,
@@ -53,6 +56,7 @@
   } from "$lib/pitch/homographyCalibration";
   import {
     renderDrawingsToDataUrl,
+    renderDrawingsToRgba,
     renderDrawingsToCanvas,
     renderInProgressDraftPreview,
     sampleFloorRgbFromVideo,
@@ -80,6 +84,7 @@
     Sliders,
     ArrowRight,
     RotateCcw,
+    RotateCw,
     CornerUpRight,
     MousePointer,
     CircleDot,
@@ -215,7 +220,11 @@
       speedSegments,
       appendCleanReplay,
     ];
-    if (!activeClip || activeClip.id !== loadedClipId || projectStore.hasUnsavedChanges) return;
+    if (!activeClip || activeClip.id !== loadedClipId) return;
+    if (projectStore.hasUnsavedChanges) {
+      projectStore.notifyPendingEdit();
+      return;
+    }
     const timer = setTimeout(() => {
       if (
         activeClip &&
@@ -630,6 +639,7 @@
   function loadClipState(clip: VideoTagEvent, seekVideo: boolean = true) {
     loadedClipId = clip.id;
     drawings = clip.drawings ? JSON.parse(JSON.stringify(clip.drawings)) : [];
+    resetDrawingHistory(drawings);
     pauseDuration = clip.pauseDuration ?? 3.0;
     voiceoverAudio = clip.voiceoverAudioBase64 || null;
     voiceoverTranscript = clip.voiceoverTranscript || "";
@@ -758,6 +768,15 @@
         if (videoEl) {
           videoEl.playbackRate = 1.0;
         }
+      } else if (
+        !isTyping &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        ((e.shiftKey && e.key.toLowerCase() === "z") ||
+          (!e.shiftKey && e.key.toLowerCase() === "y"))
+      ) {
+        e.preventDefault();
+        redoLastDrawing();
       } else if (
         !isTyping &&
         (e.ctrlKey || e.metaKey) &&
@@ -2979,23 +2998,94 @@
     isPlaying = true;
   }
 
+  let drawingUndoStack = $state<string[]>([]);
+  let drawingRedoStack = $state<string[]>([]);
+  let lastCommittedDrawingsJson = "[]";
+  let isApplyingUndoRedo = false;
+  const MAX_DRAWING_HISTORY = 40;
+
+  function resetDrawingHistory(initial: DrawingElement[]) {
+    drawingUndoStack = [];
+    drawingRedoStack = [];
+    lastCommittedDrawingsJson = JSON.stringify(initial);
+  }
+
+  function pushDrawingUndoCheckpoint() {
+    if (isApplyingUndoRedo) return;
+    const currentJson = JSON.stringify(drawings);
+    if (currentJson === lastCommittedDrawingsJson) return;
+    drawingUndoStack = [...drawingUndoStack.slice(-(MAX_DRAWING_HISTORY - 1)), lastCommittedDrawingsJson];
+    drawingRedoStack = [];
+    lastCommittedDrawingsJson = currentJson;
+  }
+
+  $effect(() => {
+    void drawings;
+    if (
+      isApplyingUndoRedo ||
+      isDraggingSelected ||
+      isResizingSingle ||
+      activeCurveControl !== null ||
+      activePointDragIdx !== null
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      pushDrawingUndoCheckpoint();
+    }, 250);
+    return () => clearTimeout(timer);
+  });
+
   function clearAllDrawings() {
+    pushDrawingUndoCheckpoint();
     drawings = [];
     selectedElementId = null;
+    pushDrawingUndoCheckpoint();
   }
 
   function undoLastDrawing() {
-    if (drawings.length > 0) {
-      drawings.pop();
-      drawings = [...drawings];
-      selectedElementId = null;
+    pushDrawingUndoCheckpoint();
+    if (drawingUndoStack.length === 0) return;
+    const prevJson = drawingUndoStack[drawingUndoStack.length - 1];
+    drawingUndoStack = drawingUndoStack.slice(0, -1);
+    drawingRedoStack = [...drawingRedoStack.slice(-(MAX_DRAWING_HISTORY - 1)), lastCommittedDrawingsJson];
+    isApplyingUndoRedo = true;
+    try {
+      drawings = JSON.parse(prevJson);
+      lastCommittedDrawingsJson = prevJson;
+      if (selectedElementId && !drawings.some((d) => d.id === selectedElementId)) {
+        selectedElementId = null;
+      }
+      drawCanvas();
+    } finally {
+      isApplyingUndoRedo = false;
+    }
+  }
+
+  function redoLastDrawing() {
+    if (drawingRedoStack.length === 0) return;
+    const nextJson = drawingRedoStack[drawingRedoStack.length - 1];
+    drawingRedoStack = drawingRedoStack.slice(0, -1);
+    drawingUndoStack = [...drawingUndoStack.slice(-(MAX_DRAWING_HISTORY - 1)), lastCommittedDrawingsJson];
+    isApplyingUndoRedo = true;
+    try {
+      drawings = JSON.parse(nextJson);
+      lastCommittedDrawingsJson = nextJson;
+      if (selectedElementId && !drawings.some((d) => d.id === selectedElementId)) {
+        selectedElementId = null;
+      }
+      drawCanvas();
+    } finally {
+      isApplyingUndoRedo = false;
     }
   }
 
   function deleteSelectedElement() {
     if (!selectedElementId) return;
+    pushDrawingUndoCheckpoint();
     drawings = drawings.filter((d) => d.id !== selectedElementId);
     selectedElementId = null;
+    pushDrawingUndoCheckpoint();
   }
 
   async function triggerCutoutDetect() {
@@ -3347,7 +3437,6 @@
       return;
     }
 
-    let seqDirToClean: string | null = null;
     let unlistenSeg: (() => void) | null = null;
 
     try {
@@ -3370,7 +3459,7 @@
         (activeClip.startTime + activeClip.endTime) / 2;
       const zoomObj =
         drawings.find((d) => d.cameraZoomTarget)?.cameraZoomTarget || null;
-      const cameraZoomTuple = zoomObj
+      const cameraZoomTuple: [number, number, number] | null = zoomObj
         ? [zoomObj.x, zoomObj.y, zoomObj.scale]
         : null;
       const speedSegmentsPayload = toSpeedSegmentsExportPayload({
@@ -3408,17 +3497,11 @@
         floorElements.length > 0;
 
       if (needsAnimatedExport) {
-        const tmpRoot = await invoke<string>("get_temp_dir");
-        const sep = tmpRoot.includes("\\") ? "\\" : "/";
-        const seqDir = `${tmpRoot.replace(/[\\/]+$/, "")}${sep}futsaltag_seq_${Date.now()}`;
-        seqDirToClean = seqDir;
-
         const clipDur = Math.max(
           0.4,
           activeClip.endTime - activeClip.startTime,
         );
         const overlayFps = clipDur <= 15 ? 20 : 15;
-        const totalFrames = Math.max(2, Math.ceil(clipDur * overlayFps));
 
         let rangeMasks: PlayerSilhouetteMask[] = [];
         let rangeBoxes: { time: number; boxes: DetectedPlayerBox[] }[] = [];
@@ -3553,52 +3636,6 @@
             (!useAiSilhouetteExport || rangeMasks.length === 0)) ||
           drawings.some((d) => d.type === "magnifier");
 
-        for (let i = 0; i < totalFrames; i++) {
-          if (isCancellingExport) {
-            throw new Error("Ekspor dibatalkan oleh pengguna.");
-          }
-          const t = Math.min(
-            activeClip.endTime,
-            activeClip.startTime + i / overlayFps,
-          );
-          if (needsVideoPixels && videoEl) {
-            await seekVideoElementSafe(videoEl, t);
-          }
-          const frameHomography = isPitchCalibrated
-            ? temporalCalibrationFrames.length > 0
-              ? calculatePitchCalibration(
-                  interpolateCalibrationAtTime(
-                    temporalCalibrationFrames,
-                    t,
-                    calibrationPoints,
-                  ),
-                )
-              : homographyResult
-            : null;
-          exportNotice = `Merender frame telestrasi bergerak (${i + 1}/${totalFrames})...`;
-          if (i % 4 === 0) {
-            await new Promise<void>((r) => setTimeout(r, 0));
-          }
-          const pngBase64 = renderDrawingsToDataUrl(exportDrawings, 1280, 720, t, {
-            videoEl,
-            homographyResult: frameHomography,
-            chromaConfig: projectStore.chromaFloorConfig,
-            detectedBoxes: findClosestBoxes(t),
-            silhouetteMask: findClosestMask(t),
-            clipStartTime: activeClip.startTime,
-            clipEndTime: activeClip.endTime,
-            subtitleText: voiceoverTranscript,
-            subtitleCues,
-            burnSubtitle,
-            trackedEntities: detectedTracks,
-          });
-          await invoke<string>("save_overlay_frame_png", {
-            dirPath: seqDir,
-            frameIndex: i + 1,
-            pngBase64,
-          });
-        }
-
         const freezeStopsPayload: {
           time: number;
           duration: number;
@@ -3647,25 +3684,66 @@
         }
 
         exportNotice =
-          "Menggabungkan sequence animasi dengan FFmpeg hardware encoder...";
-        await invoke<string>("burn_animated_telestration_clip_ffmpeg", {
+          "Mengalirkan frame telestrasi langsung ke FFmpeg hardware encoder...";
+        await burnAnimatedTelestrationPipe({
           inputPath: projectStore.videoFilePath,
           outputPath: outPath,
           startSec: activeClip.startTime,
           durationSec: clipDur,
-          overlayFramesDir: seqDir,
+          overlayWidth: 1280,
+          overlayHeight: 720,
           overlayFps,
+          targetHeight: 720,
           freezeSec,
           pauseDuration: effectiveStops[0]?.duration ?? pauseDuration ?? 0,
           freezeOverlayBase64: freezeStopsPayload[0]?.overlay_base64 ?? null,
           cameraZoom: cameraZoomTuple,
           voiceoverBase64: voiceoverAudio || null,
-          targetHeight: 720,
           freezeStops: freezeStopsPayload.length > 0 ? freezeStopsPayload : null,
           appendCleanReplay,
           speedSegments:
             speedSegmentsPayload.length > 0 ? speedSegmentsPayload : null,
           watermark: watermarkPayload,
+          isCancelled: () => isCancellingExport,
+          onProgress: (fi, total) => {
+            exportNotice = `Mengalirkan frame telestrasi ke FFmpeg (${fi + 1}/${total})...`;
+          },
+          renderFrameRgba: async (_fi, t, canvas) => {
+            if (needsVideoPixels && videoEl) {
+              await seekVideoElementSafe(videoEl, t);
+            }
+            const frameHomography = isPitchCalibrated
+              ? temporalCalibrationFrames.length > 0
+                ? calculatePitchCalibration(
+                    interpolateCalibrationAtTime(
+                      temporalCalibrationFrames,
+                      t,
+                      calibrationPoints,
+                    ),
+                  )
+                : homographyResult
+              : null;
+            return renderDrawingsToRgba(
+              exportDrawings,
+              1280,
+              720,
+              t,
+              {
+                videoEl,
+                homographyResult: frameHomography,
+                chromaConfig: projectStore.chromaFloorConfig,
+                detectedBoxes: findClosestBoxes(t),
+                silhouetteMask: findClosestMask(t),
+                clipStartTime: activeClip.startTime,
+                clipEndTime: activeClip.endTime,
+                subtitleText: voiceoverTranscript,
+                subtitleCues,
+                burnSubtitle,
+                trackedEntities: detectedTracks,
+              },
+              canvas,
+            );
+          },
         });
       } else {
         const freezeStopsPayload: {
@@ -3757,11 +3835,6 @@
     } finally {
       unlistenSeg?.();
       unlistenSeg = null;
-      if (seqDirToClean) {
-        await invoke("cleanup_temp_dir", { dirPath: seqDirToClean }).catch(
-          () => {},
-        );
-      }
       isExportingClip = false;
       isCancellingExport = false;
     }
@@ -3801,10 +3874,20 @@
     <button
       class="btn-undo"
       onclick={undoLastDrawing}
-      title="Batalkan gambar terakhir (Undo)"
+      disabled={drawingUndoStack.length === 0}
+      title="Batalkan perubahan (Undo · Cmd+Z)"
     >
       <RotateCcw size={13} />
       <span>Undo</span>
+    </button>
+    <button
+      class="btn-undo"
+      onclick={redoLastDrawing}
+      disabled={drawingRedoStack.length === 0}
+      title="Ulangi perubahan (Redo · Cmd+Shift+Z)"
+    >
+      <RotateCw size={13} />
+      <span>Redo</span>
     </button>
     <button
       class="btn-clear"
@@ -5693,10 +5776,15 @@
     transition: all 0.15s ease;
   }
 
-  .btn-undo:hover {
+  .btn-undo:hover:not(:disabled) {
     color: #ffffff;
     border-color: #38bdf8;
     background: #163666;
+  }
+
+  .btn-undo:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
   }
 
   .btn-clear {

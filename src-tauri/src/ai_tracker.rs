@@ -8,7 +8,8 @@ use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
-static YOLOX_SESSION_CACHE: OnceLock<Mutex<Option<(PathBuf, Session, u32, u32)>>> = OnceLock::new();
+static YOLOX_SESSION_CACHE: OnceLock<Mutex<Option<(PathBuf, Session, u32, u32, &'static str)>>> =
+    OnceLock::new();
 
 pub(crate) fn get_ort_env() -> Result<&'static Environment, String> {
     if let Some(env) = ORT_ENV.get() {
@@ -93,12 +94,33 @@ pub struct SinglePlayerTrackResult {
 }
 
 pub fn resolve_yolox_model_path(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
-    resolve_preferred_model(app, &["yolox_s.onnx", "yolox_nano.onnx"])
+    resolve_preferred_model(
+        app,
+        &[
+            "yolo26m.onnx",
+            "yolo26s.onnx",
+            "yolo26n.onnx",
+            "yolo11s.onnx",
+            "yolo11n.onnx",
+            "yolox_s.onnx",
+            "yolox_nano.onnx",
+        ],
+    )
 }
 
 pub fn resolve_tracking_model_path(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
-    // Prefer lightweight 416px YOLOX-Nano for fast per-frame local ROI tracking crops
-    resolve_preferred_model(app, &["yolox_nano.onnx", "yolox_s.onnx"])
+    resolve_preferred_model(
+        app,
+        &[
+            "yolo26m.onnx",
+            "yolo26s.onnx",
+            "yolo26n.onnx",
+            "yolo11s.onnx",
+            "yolo11n.onnx",
+            "yolox_s.onnx",
+            "yolox_nano.onnx",
+        ],
+    )
 }
 
 fn resolve_preferred_model(app: Option<&tauri::AppHandle>, model_names: &[&str]) -> Option<PathBuf> {
@@ -140,7 +162,17 @@ fn model_variant_label(path: &Path) -> &'static str {
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if name.contains("yolox_s") {
+    if name.contains("yolo26m") {
+        "YOLO26-M"
+    } else if name.contains("yolo26s") {
+        "YOLO26-S"
+    } else if name.contains("yolo26n") {
+        "YOLO26-N"
+    } else if name.contains("yolo11s") {
+        "YOLO11-S"
+    } else if name.contains("yolo11n") {
+        "YOLO11-N"
+    } else if name.contains("yolox_s") {
         "YOLOX-S"
     } else {
         "YOLOX-Nano"
@@ -153,17 +185,68 @@ pub(crate) fn recommended_onnx_intra_threads() -> usize {
         .unwrap_or(2)
 }
 
-fn load_yolox_session(model_path: &Path) -> Result<(Session, u32, u32), String> {
+pub(crate) fn build_accelerated_session(model_path: &Path) -> Result<(Session, &'static str), String> {
     let env = get_ort_env()?;
     let threads = recommended_onnx_intra_threads();
+    let force_cpu = std::env::var("FUTSALTAG_ORT_CPU_ONLY")
+        .ok()
+        .as_deref()
+        == Some("1");
+
+    if !force_cpu {
+        #[cfg(target_os = "macos")]
+        {
+            let coreml_ep = ort::ep::CoreML::default()
+                .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
+                .build();
+            if let Ok(builder) = Session::builder(env) {
+                if let Ok(builder) = builder.with_execution_providers([coreml_ep]) {
+                    if let Ok(mut builder) = builder.with_intra_threads(threads) {
+                        if let Ok(sess) = builder.commit_from_file(model_path) {
+                            return Ok((sess, "CoreML"));
+                        }
+                    }
+                }
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let dml_ep = ort::ep::DirectML::default()
+                .with_performance_preference(
+                    ort::ep::directml::PerformancePreference::HighPerformance,
+                )
+                .build();
+            if let Ok(builder) = Session::builder(env) {
+                if let Ok(builder) = builder.with_execution_providers([dml_ep]) {
+                    if let Ok(builder) = builder.with_parallel_execution(false) {
+                        if let Ok(builder) = builder.with_memory_pattern(false) {
+                            if let Ok(mut builder) = builder.with_intra_threads(threads) {
+                                if let Ok(sess) = builder.commit_from_file(model_path) {
+                                    return Ok((sess, "DirectML"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let session = Session::builder(env)
         .map_err(|e| format!("Gagal membuat ONNX session builder: {}", e))?
         .with_intra_threads(threads)
         .map_err(|e| format!("Gagal mengatur thread ONNX: {}", e))?
         .commit_from_file(model_path)
-        .map_err(|e| format!("Gagal memuat model YOLOX '{}': {}", model_path.display(), e))?;
+        .map_err(|e| format!("Gagal memuat model ONNX '{}': {}", model_path.display(), e))?;
 
-    let (mut in_h, mut in_w) = (416u32, 416u32);
+    Ok((session, "CPU"))
+}
+
+fn load_yolox_session(model_path: &Path) -> Result<(Session, u32, u32, &'static str), String> {
+    let (session, ep_label) = build_accelerated_session(model_path)?;
+
+    let (mut in_h, mut in_w) = (640u32, 640u32);
     if let Some(first_input) = session.inputs().first() {
         if let ort::value::ValueType::Tensor { shape, .. } = first_input.dtype() {
             if shape.len() == 4 {
@@ -177,29 +260,36 @@ fn load_yolox_session(model_path: &Path) -> Result<(Session, u32, u32), String> 
         }
     }
 
-    Ok((session, in_w, in_h))
+    Ok((session, in_w, in_h, ep_label))
 }
 
-pub(crate) fn with_yolox_session<T, F>(model_path: &Path, f: F) -> Result<T, String>
+fn with_yolox_session_meta<T, F>(model_path: &Path, f: F) -> Result<T, String>
 where
-    F: FnOnce(&mut Session, u32, u32) -> Result<T, String>,
+    F: FnOnce(&mut Session, u32, u32, &'static str) -> Result<T, String>,
 {
     let cache_lock = YOLOX_SESSION_CACHE.get_or_init(|| Mutex::new(None));
     let mut guard = cache_lock
         .lock()
         .map_err(|_| "Mutex cache ONNX Runtime terkunci".to_string())?;
     let needs_reload = match guard.as_ref() {
-        Some((cached_path, _, _, _)) => cached_path != model_path,
+        Some((cached_path, _, _, _, _)) => cached_path != model_path,
         None => true,
     };
     if needs_reload {
-        let (sess, in_w, in_h) = load_yolox_session(model_path)?;
-        *guard = Some((model_path.to_path_buf(), sess, in_w, in_h));
+        let (sess, in_w, in_h, ep_label) = load_yolox_session(model_path)?;
+        *guard = Some((model_path.to_path_buf(), sess, in_w, in_h, ep_label));
     }
-    let (_, session, in_w, in_h) = guard
+    let (_, session, in_w, in_h, ep_label) = guard
         .as_mut()
         .ok_or_else(|| "Gagal mengambil session cache ONNX".to_string())?;
-    f(session, *in_w, *in_h)
+    f(session, *in_w, *in_h, *ep_label)
+}
+
+pub(crate) fn with_yolox_session<T, F>(model_path: &Path, f: F) -> Result<T, String>
+where
+    F: FnOnce(&mut Session, u32, u32) -> Result<T, String>,
+{
+    with_yolox_session_meta(model_path, |session, in_w, in_h, _| f(session, in_w, in_h))
 }
 
 #[derive(Clone)]
@@ -263,16 +353,17 @@ pub fn detect_rgb_frame(
     detect_rgb_frame_with_thresh(session, rgb, frame_w, frame_h, in_w, in_h, 0.35, 0.25)
 }
 
-pub fn detect_rgb_frame_with_thresh(
-    session: &mut Session,
+fn letterbox_bilinear_nchw(
     rgb: &[u8],
     frame_w: u32,
     frame_h: u32,
     in_w: u32,
     in_h: u32,
-    person_thresh: f32,
-    ball_thresh: f32,
-) -> Result<Vec<DetectedObject>, String> {
+    bgr_order: bool,
+    scale_01: bool,
+    center_pad: bool,
+    pad_val: f32,
+) -> (Vec<f32>, f32, f32, f32) {
     let fw = frame_w as f32;
     let fh = frame_h as f32;
     let iw = in_w as f32;
@@ -281,19 +372,23 @@ pub fn detect_rgb_frame_with_thresh(
     let ratio = (iw / fw).min(ih / fh);
     let resized_w = ((fw * ratio).round() as u32).min(in_w).max(1);
     let resized_h = ((fh * ratio).round() as u32).min(in_h).max(1);
+    let pad_x = if center_pad { (in_w - resized_w) / 2 } else { 0 };
+    let pad_y = if center_pad { (in_h - resized_h) / 2 } else { 0 };
 
     let plane_size = (in_w * in_h) as usize;
-    let mut bgr_nchw = vec![114.0f32; plane_size * 3];
+    let mut nchw = vec![pad_val; plane_size * 3];
 
-    // True bilinear letterbox resize RGB -> BGR NCHW [0..255]
     let fw_max = (frame_w.saturating_sub(1)) as f32;
     let fh_max = (frame_h.saturating_sub(1)) as f32;
+    let mul = if scale_01 { 1.0 / 255.0 } else { 1.0 };
+
     for y in 0..resized_h {
         let src_yf = (((y as f32 + 0.5) / ratio) - 0.5).clamp(0.0, fh_max);
         let y0 = src_yf.floor() as u32;
         let y1 = (y0 + 1).min(frame_h - 1);
         let wy = src_yf - y0 as f32;
         let wy0 = 1.0 - wy;
+        let dst_y = y + pad_y;
         for x in 0..resized_w {
             let src_xf = (((x as f32 + 0.5) / ratio) - 0.5).clamp(0.0, fw_max);
             let x0 = src_xf.floor() as u32;
@@ -311,31 +406,142 @@ pub fn detect_rgb_frame_with_thresh(
             let w10 = wy * wx0;
             let w11 = wy * wx;
 
-            let r = rgb[i00] as f32 * w00
+            let r = (rgb[i00] as f32 * w00
                 + rgb[i01] as f32 * w01
                 + rgb[i10] as f32 * w10
-                + rgb[i11] as f32 * w11;
-            let g = rgb[i00 + 1] as f32 * w00
+                + rgb[i11] as f32 * w11)
+                * mul;
+            let g = (rgb[i00 + 1] as f32 * w00
                 + rgb[i01 + 1] as f32 * w01
                 + rgb[i10 + 1] as f32 * w10
-                + rgb[i11 + 1] as f32 * w11;
-            let b = rgb[i00 + 2] as f32 * w00
+                + rgb[i11 + 1] as f32 * w11)
+                * mul;
+            let b = (rgb[i00 + 2] as f32 * w00
                 + rgb[i01 + 2] as f32 * w01
                 + rgb[i10 + 2] as f32 * w10
-                + rgb[i11 + 2] as f32 * w11;
+                + rgb[i11 + 2] as f32 * w11)
+                * mul;
 
-            let dst_idx = (y * in_w + x) as usize;
-            bgr_nchw[dst_idx] = b;
-            bgr_nchw[plane_size + dst_idx] = g;
-            bgr_nchw[plane_size * 2 + dst_idx] = r;
+            let dst_idx = (dst_y * in_w + (x + pad_x)) as usize;
+            if bgr_order {
+                nchw[dst_idx] = b;
+                nchw[plane_size + dst_idx] = g;
+                nchw[plane_size * 2 + dst_idx] = r;
+            } else {
+                nchw[dst_idx] = r;
+                nchw[plane_size + dst_idx] = g;
+                nchw[plane_size * 2 + dst_idx] = b;
+            }
         }
     }
 
+    (nchw, ratio, pad_x as f32, pad_y as f32)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_yolo26_e2e_rows(
+    data: &[f32],
+    n: usize,
+    in_w: u32,
+    in_h: u32,
+    fw: f32,
+    fh: f32,
+    ratio: f32,
+    pad_x: f32,
+    pad_y: f32,
+    person_thresh: f32,
+    ball_thresh: f32,
+) -> Vec<RawDet> {
+    let mut max_coord = 0.0f32;
+    for i in 0..n {
+        let base = i * 6;
+        if data[base + 4] > 0.05 {
+            max_coord = max_coord.max(data[base + 2]).max(data[base + 3]);
+        }
+    }
+    let is_norm = max_coord > 0.0 && max_coord <= 1.5;
+    let iw = in_w as f32;
+    let ih = in_h as f32;
+    let mut out = Vec::new();
+    for i in 0..n {
+        let base = i * 6;
+        let conf = data[base + 4];
+        let cls = data[base + 5].round() as i32;
+        let keep = (cls == 0 && conf >= person_thresh) || (cls == 32 && conf >= ball_thresh);
+        if !keep {
+            continue;
+        }
+        let (rx1, ry1, rx2, ry2) = if is_norm {
+            (
+                data[base] * iw,
+                data[base + 1] * ih,
+                data[base + 2] * iw,
+                data[base + 3] * ih,
+            )
+        } else {
+            (data[base], data[base + 1], data[base + 2], data[base + 3])
+        };
+        let x1 = ((rx1 - pad_x) / ratio).clamp(0.0, fw);
+        let y1 = ((ry1 - pad_y) / ratio).clamp(0.0, fh);
+        let x2 = ((rx2 - pad_x) / ratio).clamp(0.0, fw);
+        let y2 = ((ry2 - pad_y) / ratio).clamp(0.0, fh);
+        if x2 - x1 < 4.0 || y2 - y1 < 4.0 {
+            continue;
+        }
+        out.push(RawDet {
+            x1,
+            y1,
+            x2,
+            y2,
+            score: conf,
+            class_id: cls,
+        });
+    }
+    out
+}
+
+pub fn detect_rgb_frame_with_thresh(
+    session: &mut Session,
+    rgb: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    in_w: u32,
+    in_h: u32,
+    person_thresh: f32,
+    ball_thresh: f32,
+) -> Result<Vec<DetectedObject>, String> {
+    let (is_yolo26_e2e, is_yolo11) = session
+        .outputs()
+        .first()
+        .map(|o| {
+            if let ort::value::ValueType::Tensor { shape, .. } = o.dtype() {
+                if shape.len() == 3 && shape[2] == 6 {
+                    (true, false)
+                } else if shape.len() == 3 && (shape[1] == 84 || shape[2] == 84) {
+                    (false, true)
+                } else {
+                    (false, false)
+                }
+            } else {
+                (false, false)
+            }
+        })
+        .unwrap_or((false, false));
+
+    let fw = frame_w as f32;
+    let fh = frame_h as f32;
+
+    let (nchw, ratio, pad_x, pad_y) = if is_yolo26_e2e || is_yolo11 {
+        letterbox_bilinear_nchw(rgb, frame_w, frame_h, in_w, in_h, false, true, true, 114.0 / 255.0)
+    } else {
+        letterbox_bilinear_nchw(rgb, frame_w, frame_h, in_w, in_h, true, false, false, 114.0)
+    };
+
     let input_tensor = Tensor::from_array((
         [1usize, 3usize, in_h as usize, in_w as usize],
-        bgr_nchw.into_boxed_slice(),
+        nchw.into_boxed_slice(),
     ))
-    .map_err(|e| format!("Gagal membuat tensor input YOLOX: {}", e))?;
+    .map_err(|e| format!("Gagal membuat tensor input detektor: {}", e))?;
 
     let input_name = session
         .inputs()
@@ -345,98 +551,178 @@ pub fn detect_rgb_frame_with_thresh(
 
     let outputs = session
         .run(ort::inputs![input_name.as_str() => input_tensor])
-        .map_err(|e| format!("Inferensi YOLOX gagal: {}", e))?;
+        .map_err(|e| format!("Inferensi detektor ONNX gagal: {}", e))?;
 
     let (shape, data) = outputs[0]
         .try_extract_tensor::<f32>()
-        .map_err(|e| format!("Gagal ekstrak output tensor YOLOX: {}", e))?;
+        .map_err(|e| format!("Gagal ekstrak output tensor detektor: {}", e))?;
 
     let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
-    let (num_anchors, feat_dim) = if dims.len() == 3 {
-        (dims[1], dims[2])
-    } else if dims.len() == 2 {
-        (dims[0], dims[1])
+    let mut raw_dets = Vec::new();
+
+    if is_yolo26_e2e {
+        raw_dets = decode_yolo26_e2e_rows(
+            data,
+            dims[1],
+            in_w,
+            in_h,
+            fw,
+            fh,
+            ratio,
+            pad_x,
+            pad_y,
+            person_thresh,
+            ball_thresh,
+        );
+    } else if is_yolo11 {
+        let mut push_yolo11 = |cx: f32, cy: f32, bw: f32, bh: f32, p_score: f32, b_score: f32| {
+            let (chosen_cls, chosen_score) =
+                if p_score >= person_thresh && p_score >= b_score {
+                    (0i32, p_score)
+                } else if b_score >= ball_thresh {
+                    (32i32, b_score)
+                } else {
+                    return;
+                };
+            let x1 = ((cx - bw * 0.5 - pad_x) / ratio).clamp(0.0, fw);
+            let y1 = ((cy - bh * 0.5 - pad_y) / ratio).clamp(0.0, fh);
+            let x2 = ((cx + bw * 0.5 - pad_x) / ratio).clamp(0.0, fw);
+            let y2 = ((cy + bh * 0.5 - pad_y) / ratio).clamp(0.0, fh);
+            if x2 - x1 < 4.0 || y2 - y1 < 4.0 {
+                return;
+            }
+            raw_dets.push(RawDet {
+                x1,
+                y1,
+                x2,
+                y2,
+                score: chosen_score,
+                class_id: chosen_cls,
+            });
+        };
+
+        if dims.len() == 3 && dims[1] == 84 {
+            let n = dims[2];
+            for i in 0..n {
+                push_yolo11(
+                    data[i],
+                    data[n + i],
+                    data[2 * n + i],
+                    data[3 * n + i],
+                    data[4 * n + i],
+                    data[36 * n + i],
+                );
+            }
+        } else if dims.len() == 3 && dims[2] == 84 {
+            let n = dims[1];
+            for i in 0..n {
+                let base = i * 84;
+                push_yolo11(
+                    data[base],
+                    data[base + 1],
+                    data[base + 2],
+                    data[base + 3],
+                    data[base + 4],
+                    data[base + 36],
+                );
+            }
+        } else {
+            return Err(format!("Bentuk output YOLO11 tidak dikenali: {:?}", dims));
+        }
     } else {
-        return Err(format!("Bentuk output YOLOX tidak dikenali: {:?}", dims));
-    };
+        let (num_anchors, feat_dim) = if dims.len() == 3 {
+            (dims[1], dims[2])
+        } else if dims.len() == 2 {
+            (dims[0], dims[1])
+        } else {
+            return Err(format!("Bentuk output YOLOX tidak dikenali: {:?}", dims));
+        };
 
-    if feat_dim < 6 {
-        return Err(format!("Dimensi fitur YOLOX terlalu kecil: {}", feat_dim));
-    }
+        if feat_dim < 6 {
+            return Err(format!("Dimensi fitur YOLOX terlalu kecil: {}", feat_dim));
+        }
 
-    // Build YOLOX grid (x_offset, y_offset, stride) for strides [8, 16, 32]
-    let strides = [8usize, 16, 32];
-    let mut grid_meta: Vec<(f32, f32, f32)> = Vec::new();
-    for s in strides {
-        let gh = (in_h as usize) / s;
-        let gw = (in_w as usize) / s;
-        for gy in 0..gh {
-            for gx in 0..gw {
-                grid_meta.push((gx as f32, gy as f32, s as f32));
+        // Build YOLOX grid (x_offset, y_offset, stride) for strides [8, 16, 32]
+        let strides = [8usize, 16, 32];
+        let mut grid_meta: Vec<(f32, f32, f32)> = Vec::new();
+        for s in strides {
+            let gh = (in_h as usize) / s;
+            let gw = (in_w as usize) / s;
+            for gy in 0..gh {
+                for gx in 0..gw {
+                    grid_meta.push((gx as f32, gy as f32, s as f32));
+                }
             }
         }
-    }
-    let needs_grid_decode = grid_meta.len() == num_anchors;
+        let needs_grid_decode = grid_meta.len() == num_anchors;
 
-    let mut raw_dets = Vec::new();
-    for i in 0..num_anchors {
-        let base = i * feat_dim;
-        let obj_conf = data[base + 4];
-        if obj_conf < 0.10 {
-            continue;
-        }
-
-        // Check person (class 0) and sports ball (class 32)
-        let person_cls_idx = 5;
-        let ball_cls_idx = 5 + 32;
-
-        let person_score = obj_conf * data[base + person_cls_idx];
-        let ball_score = if feat_dim > ball_cls_idx {
-            obj_conf * data[base + ball_cls_idx]
-        } else {
-            0.0
-        };
-
-        let (chosen_cls, chosen_score) =
-            if person_score >= person_thresh && person_score >= ball_score {
-                (0i32, person_score)
-            } else if ball_score >= ball_thresh {
-                (32i32, ball_score)
-            } else {
+        for i in 0..num_anchors {
+            let base = i * feat_dim;
+            let obj_conf = data[base + 4];
+            if obj_conf < 0.10 {
                 continue;
+            }
+
+            let person_cls_idx = 5;
+            let ball_cls_idx = 5 + 32;
+
+            let person_score = obj_conf * data[base + person_cls_idx];
+            let ball_score = if feat_dim > ball_cls_idx {
+                obj_conf * data[base + ball_cls_idx]
+            } else {
+                0.0
             };
 
-        let (cx, cy, bw, bh) = if needs_grid_decode {
-            let (gx, gy, stride) = grid_meta[i];
-            let cx = (data[base] + gx) * stride;
-            let cy = (data[base + 1] + gy) * stride;
-            let bw = data[base + 2].exp() * stride;
-            let bh = data[base + 3].exp() * stride;
-            (cx, cy, bw, bh)
-        } else {
-            (data[base], data[base + 1], data[base + 2], data[base + 3])
-        };
+            let (chosen_cls, chosen_score) =
+                if person_score >= person_thresh && person_score >= ball_score {
+                    (0i32, person_score)
+                } else if ball_score >= ball_thresh {
+                    (32i32, ball_score)
+                } else {
+                    continue;
+                };
 
-        let x1 = ((cx - bw * 0.5) / ratio).clamp(0.0, fw);
-        let y1 = ((cy - bh * 0.5) / ratio).clamp(0.0, fh);
-        let x2 = ((cx + bw * 0.5) / ratio).clamp(0.0, fw);
-        let y2 = ((cy + bh * 0.5) / ratio).clamp(0.0, fh);
+            let (cx, cy, bw, bh) = if needs_grid_decode {
+                let (gx, gy, stride) = grid_meta[i];
+                let cx = (data[base] + gx) * stride;
+                let cy = (data[base + 1] + gy) * stride;
+                let bw = data[base + 2].exp() * stride;
+                let bh = data[base + 3].exp() * stride;
+                (cx, cy, bw, bh)
+            } else {
+                (data[base], data[base + 1], data[base + 2], data[base + 3])
+            };
 
-        if x2 - x1 < 4.0 || y2 - y1 < 4.0 {
-            continue;
+            let x1 = ((cx - bw * 0.5 - pad_x) / ratio).clamp(0.0, fw);
+            let y1 = ((cy - bh * 0.5 - pad_y) / ratio).clamp(0.0, fh);
+            let x2 = ((cx + bw * 0.5 - pad_x) / ratio).clamp(0.0, fw);
+            let y2 = ((cy + bh * 0.5 - pad_y) / ratio).clamp(0.0, fh);
+
+            if x2 - x1 < 4.0 || y2 - y1 < 4.0 {
+                continue;
+            }
+
+            raw_dets.push(RawDet {
+                x1,
+                y1,
+                x2,
+                y2,
+                score: chosen_score,
+                class_id: chosen_cls,
+            });
         }
-
-        raw_dets.push(RawDet {
-            x1,
-            y1,
-            x2,
-            y2,
-            score: chosen_score,
-            class_id: chosen_cls,
-        });
     }
 
-    let kept = nms(raw_dets, 0.45);
+    let kept = if is_yolo26_e2e {
+        raw_dets.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        raw_dets
+    } else {
+        nms(raw_dets, 0.45)
+    };
     let objects = kept
         .into_iter()
         .map(|d| {
@@ -609,7 +895,7 @@ fn estimate_camera_pan(prev_luma: &[u8], curr_luma: &[u8]) -> (f32, f32) {
             let py = (gy as i32 - dy) as usize;
             let curr_row = gy * PAN_GRID_W;
             let prev_row = py * PAN_GRID_W;
-            for gx in 10..110 {
+            for gx in 14..106 {
                 let px = (gx as i32 - dx) as usize;
                 let a = curr_luma[curr_row + gx] as i32;
                 let b = prev_luma[prev_row + px] as i32;
@@ -624,8 +910,8 @@ fn estimate_camera_pan(prev_luma: &[u8], curr_luma: &[u8]) -> (f32, f32) {
     let mut best_dx = 0i32;
     let mut best_dy = 0i32;
 
-    for dy in -4..=4 {
-        for dx in -8..=8 {
+    for dy in -6..=6 {
+        for dx in -12..=12 {
             if dx == 0 && dy == 0 {
                 continue;
             }
@@ -639,13 +925,41 @@ fn estimate_camera_pan(prev_luma: &[u8], curr_luma: &[u8]) -> (f32, f32) {
     }
 
     // Deadband prevents spurious pan jitter on tripod/static cameras
-    if (best_dx == 0 && best_dy == 0) || zero_sad * 100 <= best_sad * 106 {
+    if (best_dx == 0 && best_dy == 0) || zero_sad * 100 <= best_sad * 104 {
         return (0.0, 0.0);
     }
 
+    let parabolic_offset = |s_minus: u64, s_center: u64, s_plus: u64| -> f32 {
+        let denom = 2.0 * ((s_minus as f32) - 2.0 * (s_center as f32) + (s_plus as f32));
+        if denom.abs() < 1e-3 {
+            0.0
+        } else {
+            (((s_minus as f32) - (s_plus as f32)) / denom).clamp(-0.5, 0.5)
+        }
+    };
+
+    let sub_dx = if best_dx > -12 && best_dx < 12 {
+        parabolic_offset(
+            sad_at(best_dx - 1, best_dy),
+            best_sad,
+            sad_at(best_dx + 1, best_dy),
+        )
+    } else {
+        0.0
+    };
+    let sub_dy = if best_dy > -6 && best_dy < 6 {
+        parabolic_offset(
+            sad_at(best_dx, best_dy - 1),
+            best_sad,
+            sad_at(best_dx, best_dy + 1),
+        )
+    } else {
+        0.0
+    };
+
     (
-        best_dx as f32 / PAN_GRID_W as f32,
-        best_dy as f32 / PAN_GRID_H as f32,
+        (best_dx as f32 + sub_dx) / PAN_GRID_W as f32,
+        (best_dy as f32 + sub_dy) / PAN_GRID_H as f32,
     )
 }
 
@@ -836,10 +1150,23 @@ fn detect_in_local_roi(
     in_h: u32,
     pred_box: &DetectedObject,
 ) -> Result<Vec<DetectedObject>, String> {
+    detect_in_local_roi_scaled(session, rgb, frame_w, frame_h, in_w, in_h, pred_box, 1.0)
+}
+
+fn detect_in_local_roi_scaled(
+    session: &mut Session,
+    rgb: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    in_w: u32,
+    in_h: u32,
+    pred_box: &DetectedObject,
+    expand: f32,
+) -> Result<Vec<DetectedObject>, String> {
     let cx = pred_box.x + pred_box.w * 0.5;
     let cy = pred_box.y + pred_box.h * 0.5;
-    let roi_w = (pred_box.w * 4.5).clamp(0.24, 0.65);
-    let roi_h = (pred_box.h * 3.2).clamp(0.32, 0.85);
+    let roi_w = (pred_box.w * 4.5 * expand).clamp(0.24, 0.85);
+    let roi_h = (pred_box.h * 3.2 * expand).clamp(0.32, 0.92);
 
     let rx0 = (cx - roi_w * 0.5).clamp(0.0, (1.0 - roi_w).max(0.0));
     let ry0 = (cy - roi_h * 0.5).clamp(0.0, (1.0 - roi_h).max(0.0));
@@ -1317,11 +1644,11 @@ fn check_ai_model_status_blocking(app: tauri::AppHandle) -> AiModelStatus {
     match resolve_yolox_model_path(Some(&app)) {
         Some(path) => {
             let variant = model_variant_label(&path);
-            match with_yolox_session(&path, |_, in_w, in_h| Ok((in_w, in_h))) {
-                Ok((in_w, in_h)) => AiModelStatus {
+            match with_yolox_session_meta(&path, |_, in_w, in_h, ep| Ok((in_w, in_h, ep))) {
+                Ok((in_w, in_h, ep)) => AiModelStatus {
                     available: true,
                     model_path: Some(path.to_string_lossy().to_string()),
-                    engine: format!("ONNX Runtime ({} {}px + SAHI)", variant, in_w),
+                    engine: format!("ONNX {} ({}x{} · {})", variant, in_w, in_h, ep),
                     input_size: [in_w, in_h],
                 },
                 Err(err) => AiModelStatus {
@@ -1360,7 +1687,7 @@ fn detect_players_in_frame_onnx_blocking(
     time_sec: f64,
 ) -> Result<Vec<DetectedObject>, String> {
     let model_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model ONNX yolox_s.onnx / yolox_nano.onnx tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model ONNX yolo26s.onnx / yolo26m.onnx tidak ditemukan.".to_string())?;
     let frame_w = 1920u32;
     let frame_h = 1080u32;
     let frames = ffmpeg::extract_rgb_frames(
@@ -1402,7 +1729,7 @@ fn detect_player_boxes_range_onnx_blocking(
     fps: Option<f64>,
 ) -> Result<Vec<FrameDetectionsDto>, String> {
     let model_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model ONNX yolox_s.onnx / yolox_nano.onnx tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model ONNX yolo26s.onnx / yolo26m.onnx tidak ditemukan.".to_string())?;
     let frame_w = 960u32;
     let frame_h = 540u32;
     let sample_fps = fps.unwrap_or(6.0).clamp(1.0, 15.0);
@@ -1694,9 +2021,12 @@ fn track_one_direction(
             .iter()
             .map(|(db, dvx, dvy)| (db.foot_x + cam_dx + dvx, db.foot_y + cam_dy + dvy))
             .collect();
-        let dets = detect_in_local_roi(session, rgb, frame_w, frame_h, in_w, in_h, &pred_box)?;
+        let roi_expand = 1.0 + 0.15 * (missed.min(4) as f32);
+        let dets = detect_in_local_roi_scaled(
+            session, rgb, frame_w, frame_h, in_w, in_h, &pred_box, roi_expand,
+        )?;
 
-        let max_gate = (0.065 + 0.020 * (missed as f32)).min(0.14);
+        let max_gate = (0.075 + 0.018 * (missed as f32)).min(0.22);
         let mut best_det: Option<(usize, DetectedObject, f32, f32, f32, f32)> = None;
 
         for (di, det) in dets.iter().enumerate() {
@@ -1722,14 +2052,27 @@ fn track_one_direction(
             let (color_sim, spatial_sim) = score_appearance(rgb, frame_w, frame_h, det, &sig);
             let size_score =
                 (1.0 - (det.h - last_box.h).abs() / last_box.h.max(0.04)).clamp(0.0, 1.0);
+            let iou_score = box_iou_norm(&pred_box, det);
 
-            // Strict Anti-Hijack Gate: reject passing opponent or mismatched player
-            if color_sim < 0.45 || (spatial_sim < 0.25 && color_sim < 0.62) || size_score < 0.55 {
+            // Strict Anti-Hijack Gate: bypass spatial template check on strong IoU + matching jersey so fast spins stay locked
+            let strong_overlap_match = iou_score >= 0.40 && color_sim >= 0.42;
+            let spatial_fail = if strong_overlap_match {
+                false
+            } else if missed >= 2 {
+                spatial_sim < 0.18 && color_sim < 0.58
+            } else {
+                spatial_sim < 0.25 && color_sim < 0.62
+            };
+            let min_size_score = if missed >= 2 { 0.50 } else { 0.55 };
+            if color_sim < 0.42
+                || (!strong_overlap_match && color_sim < 0.45)
+                || spatial_fail
+                || size_score < min_size_score
+            {
                 continue;
             }
 
             let dist_score = (1.0 - dist / max_gate).max(0.0);
-            let iou_score = box_iou_norm(&pred_box, det);
             let score = 0.30 * dist_score
                 + 0.30 * spatial_sim
                 + 0.22 * color_sim
@@ -1741,12 +2084,22 @@ fn track_one_direction(
             }
         }
 
-        if let Some((det_idx, det, score, color_sim, spatial_sim, dist)) = best_det {
+        if let Some((det_idx, mut det, score, color_sim, spatial_sim, dist)) = best_det {
             if score >= 0.46 {
-                let raw_vx = (det.foot_x - last_box.foot_x) - cam_dx;
-                let raw_vy = (det.foot_y - last_box.foot_y) - cam_dy;
-                vx = (0.45 * vx + 0.55 * raw_vx).clamp(-0.045, 0.045);
-                vy = (0.45 * vy + 0.55 * raw_vy).clamp(-0.045, 0.045);
+                let dt_frames = (missed + 1) as f32;
+                let raw_vx = ((det.foot_x - last_box.foot_x) - cam_dx) / dt_frames;
+                let raw_vy = ((det.foot_y - last_box.foot_y) - cam_dy) / dt_frames;
+                vx = (0.45 * vx + 0.55 * raw_vx).clamp(-0.085, 0.085);
+                vy = (0.45 * vy + 0.55 * raw_vy).clamp(-0.085, 0.085);
+
+                // Damp box-size jitter while keeping detected foot anchor crisp
+                let smooth_w = (0.65 * last_box.w + 0.35 * det.w).clamp(0.01, 0.5);
+                let smooth_h = (0.65 * last_box.h + 0.35 * det.h).clamp(0.02, 0.8);
+                det.w = smooth_w;
+                det.h = smooth_h;
+                det.x = (det.foot_x - smooth_w * 0.5).clamp(0.0, (1.0 - smooth_w).max(0.0));
+                det.y = (det.foot_y - smooth_h).clamp(0.0, (1.0 - smooth_h).max(0.0));
+
                 last_box = det;
                 missed = 0;
                 matched_ai += 1;
@@ -1789,8 +2142,8 @@ fn track_one_direction(
         {
             let raw_vx = (fb_box.foot_x - last_box.foot_x) - cam_dx;
             let raw_vy = (fb_box.foot_y - last_box.foot_y) - cam_dy;
-            vx = (0.45 * vx + 0.55 * raw_vx).clamp(-0.035, 0.035);
-            vy = (0.45 * vy + 0.55 * raw_vy).clamp(-0.035, 0.035);
+            vx = (0.45 * vx + 0.55 * raw_vx).clamp(-0.055, 0.055);
+            vy = (0.45 * vy + 0.55 * raw_vy).clamp(-0.055, 0.055);
             last_box = fb_box;
             missed = 0;
             fallback_hits += 1;
@@ -1810,12 +2163,12 @@ fn track_one_direction(
 
         distractors = refresh_distractors(&distractors, &dets, None, &pred_box, cam_dx, cam_dy);
         missed += 1;
-        if missed > 5 {
+        if missed > 14 {
             break;
         }
-        vx *= 0.4;
-        vy *= 0.4;
-        last_box = shift_box(&last_box, cam_dx, cam_dy);
+        vx *= 0.82;
+        vy *= 0.82;
+        last_box = shift_box(&last_box, cam_dx + vx, cam_dy + vy);
     }
 
     Ok((kfs, matched_ai, fallback_hits, cam_pan_frames))
@@ -1997,11 +2350,11 @@ fn track_single_player_onnx_blocking(
     fps: Option<f64>,
 ) -> Result<SinglePlayerTrackResult, String> {
     let model_path = resolve_tracking_model_path(Some(&app))
-        .ok_or_else(|| "Model ONNX yolox_nano.onnx / yolox_s.onnx tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model ONNX yolo26s.onnx / yolo26m.onnx tidak ditemukan.".to_string())?;
     let variant = model_variant_label(&model_path);
 
-    let frame_w = 960u32;
-    let frame_h = 540u32;
+    let frame_w = 1280u32;
+    let frame_h = 720u32;
     let default_fps = if (end_sec - start_sec) > 10.0 {
         10.0
     } else {
@@ -2078,13 +2431,12 @@ pub async fn track_multi_points_onnx(
     allow_floor_anchor: Option<bool>,
 ) -> Result<MultiPointTrackResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let model_path = resolve_tracking_model_path(Some(&app)).ok_or_else(|| {
-            "Model ONNX yolox_nano.onnx / yolox_s.onnx tidak ditemukan.".to_string()
-        })?;
+        let model_path = resolve_tracking_model_path(Some(&app))
+            .ok_or_else(|| "Model ONNX yolo26s.onnx / yolo26m.onnx tidak ditemukan.".to_string())?;
         let variant = model_variant_label(&model_path);
 
-        let frame_w = 960u32;
-        let frame_h = 540u32;
+        let frame_w = 1280u32;
+        let frame_h = 720u32;
         let span = (end_sec - start_sec).max(0.5);
         let default_fps = if span > 10.0 { 8.0 } else { 10.0 };
         let sample_fps = fps.unwrap_or(default_fps).clamp(5.0, 14.0);
@@ -2318,7 +2670,7 @@ fn track_guided_anchors_onnx_blocking(
     }
 
     let model_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model ONNX yolox_s.onnx / yolox_nano.onnx tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model ONNX yolo26s.onnx / yolo26m.onnx tidak ditemukan.".to_string())?;
     let variant = model_variant_label(&model_path);
 
     let frame_w = 1280u32;
@@ -2574,11 +2926,11 @@ fn run_multi_player_tracking_onnx_blocking(
     fps: Option<f64>,
 ) -> Result<OnnxTrackingResult, String> {
     let model_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model ONNX yolox_s.onnx / yolox_nano.onnx tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model ONNX yolo26s.onnx / yolo26m.onnx tidak ditemukan.".to_string())?;
 
-    let frame_w = 960u32;
-    let frame_h = 540u32;
-    let sample_fps = fps.unwrap_or(8.0).clamp(2.0, 20.0);
+    let frame_w = 1280u32;
+    let frame_h = 720u32;
+    let sample_fps = fps.unwrap_or(10.0).clamp(2.0, 20.0);
     let frames = ffmpeg::extract_rgb_frames(
         &input_path,
         start_sec,
@@ -2592,85 +2944,116 @@ fn run_multi_player_tracking_onnx_blocking(
         return Err("Tidak ada frame yang berhasil diekstrak dari rentang klip ini.".to_string());
     }
 
+    let luma_grids: Vec<Vec<u8>> = frames
+        .iter()
+        .map(|(_, rgb)| downsample_luma_grid(rgb, frame_w, frame_h))
+        .collect();
+
     let mut tracks: Vec<ActiveTrack> = Vec::new();
     let mut next_id = 1usize;
 
     with_yolox_session(&model_path, |session, in_w, in_h| {
-        for (t, rgb) in &frames {
+        for (f_idx, (t, rgb)) in frames.iter().enumerate() {
+            let (cam_dx, cam_dy) = if f_idx == 0 {
+                (0.0, 0.0)
+            } else {
+                estimate_camera_pan(&luma_grids[f_idx - 1], &luma_grids[f_idx])
+            };
+
             let dets = detect_rgb_frame_with_thresh(
-                session, rgb, frame_w, frame_h, in_w, in_h, 0.25, 0.22,
+                session, rgb, frame_w, frame_h, in_w, in_h, 0.20, 0.20,
             )?;
 
             let mut matched_track = vec![false; tracks.len()];
             let mut matched_det = vec![false; dets.len()];
 
-            // Build candidate pairs sorted by velocity-predicted proximity + IoU + torso histogram
-            let mut candidates: Vec<(usize, usize, f32)> = Vec::new();
-            for (ti, tr) in tracks.iter().enumerate() {
-                if tr.missed_frames > 5 {
-                    continue;
-                }
-                let pred_box = shift_box(&tr.last_box, tr.vx, tr.vy);
-                for (di, det) in dets.iter().enumerate() {
-                    if tr.class_id != det.class_id {
+            // Two-stage ByteTrack-style association: high-confidence detections first, then low-conf recovery
+            for &(min_det_conf, max_missed_allow) in &[(0.38f32, 10usize), (0.20f32, 8usize)] {
+                let mut candidates: Vec<(usize, usize, f32)> = Vec::new();
+                for (ti, tr) in tracks.iter().enumerate() {
+                    if matched_track[ti] || tr.missed_frames > max_missed_allow {
                         continue;
                     }
-                    let iou_val = box_iou_norm(&pred_box, det);
-                    let dist = ((pred_box.foot_x - det.foot_x).powi(2)
-                        + (pred_box.foot_y - det.foot_y).powi(2))
-                    .sqrt();
-                    if iou_val > 0.10 || dist < 0.12 {
-                        let hist_sim = if det.class_id == 0 {
-                            let dh = extract_torso_hist64(rgb, frame_w, frame_h, det);
-                            bhattacharyya_sim(&tr.torso_hist, &dh)
-                        } else {
-                            0.5
-                        };
-                        let score = iou_val * 1.6 + (0.13 - dist).max(0.0) * 3.0 + hist_sim * 0.5;
-                        candidates.push((ti, di, score));
+                    let pred_box = shift_box(&tr.last_box, cam_dx + tr.vx, cam_dy + tr.vy);
+                    let gate_dist = (0.11 + 0.015 * (tr.missed_frames as f32)).min(0.22);
+                    for (di, det) in dets.iter().enumerate() {
+                        if matched_det[di] || tr.class_id != det.class_id {
+                            continue;
+                        }
+                        if min_det_conf > 0.30 && det.confidence < min_det_conf {
+                            continue;
+                        }
+                        let iou_val = box_iou_norm(&pred_box, det);
+                        let dist = ((pred_box.foot_x - det.foot_x).powi(2)
+                            + (pred_box.foot_y - det.foot_y).powi(2))
+                        .sqrt();
+                        if iou_val > 0.08 || dist < gate_dist {
+                            let hist_sim = if det.class_id == 0 {
+                                let dh = extract_torso_hist64(rgb, frame_w, frame_h, det);
+                                bhattacharyya_sim(&tr.torso_hist, &dh)
+                            } else {
+                                0.5
+                            };
+                            if det.class_id == 0 && hist_sim < 0.42 && iou_val < 0.25 {
+                                continue;
+                            }
+                            let score = iou_val * 1.6
+                                + (gate_dist + 0.02 - dist).max(0.0) * 3.0
+                                + hist_sim * 0.65;
+                            candidates.push((ti, di, score));
+                        }
                     }
                 }
-            }
-            candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+                candidates
+                    .sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-            for (ti, di, _) in candidates {
-                if matched_track[ti] || matched_det[di] {
-                    continue;
-                }
-                matched_track[ti] = true;
-                matched_det[di] = true;
-
-                let det = &dets[di];
-                let tr = &mut tracks[ti];
-                tr.vx = (0.5 * tr.vx + 0.5 * (det.foot_x - tr.last_box.foot_x)).clamp(-0.08, 0.08);
-                tr.vy = (0.5 * tr.vy + 0.5 * (det.foot_y - tr.last_box.foot_y)).clamp(-0.08, 0.08);
-                tr.last_box = det.clone();
-                tr.missed_frames = 0;
-                if det.class_id == 0 {
-                    tr.torso_colors
-                        .push(sample_torso_rgb(rgb, frame_w, frame_h, det));
-                    let dh = extract_torso_hist64(rgb, frame_w, frame_h, det);
-                    for b in 0..64 {
-                        tr.torso_hist[b] = tr.torso_hist[b] * 0.88 + dh[b] * 0.12;
+                for (ti, di, _) in candidates {
+                    if matched_track[ti] || matched_det[di] {
+                        continue;
                     }
+                    matched_track[ti] = true;
+                    matched_det[di] = true;
+
+                    let det = &dets[di];
+                    let tr = &mut tracks[ti];
+                    let dt_frames = (tr.missed_frames + 1) as f32;
+                    let raw_vx = ((det.foot_x - tr.last_box.foot_x) - cam_dx) / dt_frames;
+                    let raw_vy = ((det.foot_y - tr.last_box.foot_y) - cam_dy) / dt_frames;
+                    tr.vx = (0.45 * tr.vx + 0.55 * raw_vx).clamp(-0.09, 0.09);
+                    tr.vy = (0.45 * tr.vy + 0.55 * raw_vy).clamp(-0.09, 0.09);
+                    tr.last_box = det.clone();
+                    tr.missed_frames = 0;
+                    if det.class_id == 0 {
+                        tr.torso_colors
+                            .push(sample_torso_rgb(rgb, frame_w, frame_h, det));
+                        let dh = extract_torso_hist64(rgb, frame_w, frame_h, det);
+                        for b in 0..64 {
+                            tr.torso_hist[b] = tr.torso_hist[b] * 0.88 + dh[b] * 0.12;
+                        }
+                    }
+                    tr.keyframes.push(TrackingKeyframeDto {
+                        time: *t,
+                        x: det.foot_x as f64,
+                        y: det.foot_y as f64,
+                    });
                 }
-                tr.keyframes.push(TrackingKeyframeDto {
-                    time: *t,
-                    x: det.foot_x as f64,
-                    y: det.foot_y as f64,
-                });
             }
 
             for (ti, tr) in tracks.iter_mut().enumerate() {
                 if !matched_track[ti] {
                     tr.missed_frames += 1;
-                    tr.vx *= 0.6;
-                    tr.vy *= 0.6;
+                    tr.last_box =
+                        shift_box(&tr.last_box, cam_dx + tr.vx * 0.7, cam_dy + tr.vy * 0.7);
+                    tr.vx *= 0.75;
+                    tr.vy *= 0.75;
                 }
             }
 
             for (di, det) in dets.iter().enumerate() {
                 if matched_det[di] {
+                    continue;
+                }
+                if det.class_id == 0 && det.confidence < 0.35 {
                     continue;
                 }
                 let mut torso_colors = Vec::new();
@@ -2800,15 +3183,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_yolox_nano_loads_and_infers_dummy_frame() {
+    fn test_yolo26_loads_and_infers_dummy_frame() {
         let model_path = resolve_yolox_model_path(None)
-            .expect("yolox_nano.onnx harus tersedia di src-tauri/resources/models/");
-        let (mut session, in_w, in_h) =
-            load_yolox_session(&model_path).expect("gagal memuat session ONNX YOLOX-Nano");
+            .expect("yolo26s.onnx / yolo26m.onnx harus tersedia di src-tauri/resources/models/");
+        let (mut session, in_w, in_h, _ep) =
+            load_yolox_session(&model_path).expect("gagal memuat session ONNX YOLO26");
         let dummy_rgb = vec![114u8; (in_w * in_h * 3) as usize];
         let dets = detect_rgb_frame(&mut session, &dummy_rgb, in_w, in_h, in_w, in_h)
-            .expect("inferensi YOLOX-Nano pada frame dummy gagal");
+            .expect("inferensi YOLO26 pada frame dummy gagal");
         assert!(dets.len() < 100);
+    }
+
+    #[test]
+    fn test_decode_yolo26_e2e_rows_pixel_and_normalized() {
+        // 1920x1080 letterboxed into 640x640 -> ratio = 1/3, pad_x = 0, pad_y = 140
+        let ratio = 640.0f32 / 1920.0f32;
+        let pad_y = (640.0f32 - 1080.0f32 * ratio) * 0.5;
+        let pixel_rows = [
+            // person (class 0) above threshold: un-letterboxes to x=[300..450], y=[180..600]
+            100.0, 200.0, 150.0, 340.0, 0.85, 0.0,
+            // sports ball (class 32) above ball_thresh=0.20: x=[900..930], y=[510..540]
+            300.0, 310.0, 310.0, 320.0, 0.25, 32.0,
+            // ignored class (class 2 = car)
+            10.0, 150.0, 100.0, 300.0, 0.99, 2.0,
+            // person below threshold
+            200.0, 200.0, 240.0, 300.0, 0.15, 0.0,
+        ];
+        let dets_px = decode_yolo26_e2e_rows(
+            &pixel_rows, 4, 640, 640, 1920.0, 1080.0, ratio, 0.0, pad_y, 0.30, 0.20,
+        );
+        assert_eq!(dets_px.len(), 2);
+        assert_eq!(dets_px[0].class_id, 0);
+        assert!((dets_px[0].x1 - 300.0).abs() < 0.01 && (dets_px[0].x2 - 450.0).abs() < 0.01);
+        assert!((dets_px[0].y1 - 180.0).abs() < 0.01 && (dets_px[0].y2 - 600.0).abs() < 0.01);
+        assert_eq!(dets_px[1].class_id, 32);
+        assert!((dets_px[1].x1 - 900.0).abs() < 0.01 && (dets_px[1].y1 - 510.0).abs() < 0.01);
+
+        let norm_rows = [
+            100.0 / 640.0, 200.0 / 640.0, 150.0 / 640.0, 340.0 / 640.0, 0.90, 0.0,
+        ];
+        let dets_norm = decode_yolo26_e2e_rows(
+            &norm_rows, 1, 640, 640, 1920.0, 1080.0, ratio, 0.0, pad_y, 0.30, 0.20,
+        );
+        assert_eq!(dets_norm.len(), 1);
+        assert!((dets_norm[0].x1 - 300.0).abs() < 0.01 && (dets_norm[0].y2 - 600.0).abs() < 0.01);
     }
 
     #[test]
@@ -2879,6 +3297,30 @@ mod tests {
             dx
         );
         assert!(dy.abs() < 0.02, "Expected near-zero pan dy, got {}", dy);
+
+        // Wide fast broadcast pan (+18px in 240x136 -> ~9 grid steps)
+        let mut rgb3 = vec![40u8; (w * h * 3) as usize];
+        for py in 20..115 {
+            for px in 30..200 {
+                let dst_x = (px + 18).min(w - 1);
+                let idx = ((py * w + dst_x) * 3) as usize;
+                let v = if ((px / 12) + (py / 12)) % 2 == 0 {
+                    190
+                } else {
+                    65
+                };
+                rgb3[idx] = v;
+                rgb3[idx + 1] = v;
+                rgb3[idx + 2] = v;
+            }
+        }
+        let g3 = downsample_luma_grid(&rgb3, w, h);
+        let (dx_wide, _dy_wide) = estimate_camera_pan(&g1, &g3);
+        assert!(
+            dx_wide > 0.055 && dx_wide < 0.095,
+            "Expected wide pan dx ~ 0.075, got {}",
+            dx_wide
+        );
     }
 
     #[test]
@@ -3084,7 +3526,7 @@ mod tests {
     }
 
     #[test]
-    fn test_tracking_model_prefers_nano_and_closest_frame_idx() {
+    fn test_tracking_model_prefers_yolo26_and_closest_frame_idx() {
         let model = resolve_tracking_model_path(None).expect("model ONNX tracking harus ada");
         let fname = model
             .file_name()
@@ -3092,8 +3534,8 @@ mod tests {
             .unwrap_or_default()
             .to_ascii_lowercase();
         assert!(
-            fname.contains("yolox_nano"),
-            "Expected yolox_nano.onnx preferred for interactive tracking, got {}",
+            fname.contains("yolo26"),
+            "Expected yolo26*.onnx preferred for interactive tracking, got {}",
             fname
         );
 

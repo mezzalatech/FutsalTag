@@ -332,10 +332,9 @@
     const resizeObs = stageBoxEl ? new ResizeObserver(() => { if (active) syncCanvases(); }) : null;
     if (stageBoxEl && resizeObs) resizeObs.observe(stageBoxEl);
 
-    const loop = () => {
-      if (!active) return;
+    const syncClipPlaybackAtTime = (t: number) => {
       if (currentSlide?.kind === 'clip' && videoEl && !videoEl.paused) {
-        currentTime = videoEl.currentTime;
+        currentTime = t;
         const tag = resolveLiveTag(currentSlide.tag, currentSlide.matchId);
         const bounds = clipBounds(currentSlide);
         const angleOff = activePresenterAngle?.offsetSec ?? 0;
@@ -384,7 +383,52 @@
           }
         }
       }
-      drawTelestrationOverlay();
+    };
+
+    type VideoWithRVFC = HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    };
+    let rvfcId: number | null = null;
+    let rvfcTarget: VideoWithRVFC | null = null;
+
+    const ensureRvfcHook = () => {
+      const vid = videoEl as VideoWithRVFC | null;
+      if (vid === rvfcTarget) return;
+      if (rvfcTarget && rvfcId !== null && typeof rvfcTarget.cancelVideoFrameCallback === 'function') {
+        rvfcTarget.cancelVideoFrameCallback(rvfcId);
+      }
+      rvfcId = null;
+      rvfcTarget = vid;
+      if (vid && typeof vid.requestVideoFrameCallback === 'function') {
+        const onFrame = (_now: number, meta: { mediaTime: number }) => {
+          if (!active || videoEl !== vid) return;
+          if (!vid.paused) {
+            syncClipPlaybackAtTime(meta.mediaTime);
+            drawTelestrationOverlay();
+            drawPenOverlay();
+          }
+          rvfcId = vid.requestVideoFrameCallback!(onFrame);
+        };
+        rvfcId = vid.requestVideoFrameCallback(onFrame);
+      }
+    };
+
+    const loop = () => {
+      if (!active) return;
+      ensureRvfcHook();
+      const usingRvfc = Boolean(
+        rvfcTarget &&
+          typeof rvfcTarget.requestVideoFrameCallback === 'function' &&
+          videoEl &&
+          !videoEl.paused
+      );
+      if (!usingRvfc) {
+        if (videoEl && !videoEl.paused) {
+          syncClipPlaybackAtTime(videoEl.currentTime);
+        }
+        drawTelestrationOverlay();
+      }
       drawPenOverlay();
       rafId = requestAnimationFrame(loop);
     };
@@ -397,6 +441,9 @@
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('fullscreenchange', onFsChange);
       resizeObs?.disconnect();
+      if (rvfcTarget && rvfcId !== null && typeof rvfcTarget.cancelVideoFrameCallback === 'function') {
+        rvfcTarget.cancelVideoFrameCallback(rvfcId);
+      }
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   });

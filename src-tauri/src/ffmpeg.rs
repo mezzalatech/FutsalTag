@@ -3533,7 +3533,7 @@ pub fn extract_rgb_frames(
             &format!("{:.3}", dur),
             "-vf",
             &format!(
-                "setpts=PTS-STARTPTS,fps={:.3}:start_time=0:round=down,scale={}:{}",
+                "setpts=PTS-STARTPTS,fps={:.3}:start_time=0:round=near,scale={}:{}",
                 sample_fps, out_w, out_h
             ),
             "-f",

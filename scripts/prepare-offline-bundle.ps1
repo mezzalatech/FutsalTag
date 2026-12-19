@@ -19,7 +19,7 @@ foreach ($tool in @("ffmpeg", "ffprobe")) {
 }
 
 $requiredAssets = @(
-    "src-tauri\resources\models\yolox_s.onnx",
+    "src-tauri\resources\models\yolo26s.onnx",
     "src-tauri\resources\models\u2netp.onnx",
     "src-tauri\resources\models\ggml-base-q5_1.bin",
     "src-tauri\resources\whisper\whisper-cli.exe",

@@ -174,6 +174,7 @@
 
   async function handleInstallUpdate() {
     if (!availableUpdate || isInstallingUpdate) return;
+    projectStore.flushPendingEdits();
     if (
       projectStore.hasUnsavedChanges &&
       !confirm("Ada perubahan proyek yang belum disimpan. Tetap lanjutkan update & restart?")
@@ -224,11 +225,69 @@
       if (isStageMenuOpen) isStageMenuOpen = false;
     };
 
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      projectStore.flushPendingEdits();
+      const hasWork = projectStore.tags.length > 0 || Boolean(projectStore.videoSrc);
+      if (projectStore.hasUnsavedChanges && hasWork) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    let disposed = false;
+    let unlistenClose: (() => void) | null = null;
+    let isHandlingClose = false;
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      // shortcut: macOS Cmd+Q triggers RunEvent::ExitRequested and bypasses onCloseRequested; add a Rust ExitRequested bridge if Cmd+Q confirmation is also needed.
+      import("@tauri-apps/api/window")
+        .then(async ({ getCurrentWindow }) => {
+          const unlisten = await getCurrentWindow().onCloseRequested(async (event) => {
+            if (isHandlingClose) {
+              event.preventDefault();
+              return;
+            }
+            projectStore.flushPendingEdits();
+            const hasWork = projectStore.tags.length > 0 || Boolean(projectStore.videoSrc);
+            if (!projectStore.hasUnsavedChanges || !hasWork) return;
+
+            isHandlingClose = true;
+            try {
+              const { confirm: tauriConfirm } = await import("@tauri-apps/plugin-dialog");
+              const shouldClose = await tauriConfirm(
+                `Proyek "${projectStore.videoTitle}" memiliki perubahan yang belum disimpan.\n\nTutup aplikasi tanpa menyimpan?`,
+                {
+                  title: "Perubahan Belum Disimpan",
+                  kind: "warning",
+                  okLabel: "Tutup Tanpa Simpan",
+                  cancelLabel: "Batal",
+                },
+              );
+              if (!shouldClose) {
+                event.preventDefault();
+              }
+            } catch {
+              // Never trap the user with an unclosable window if dialog fails
+            } finally {
+              isHandlingClose = false;
+            }
+          });
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenClose = unlisten;
+          }
+        })
+        .catch(() => {});
+    }
+
+    window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("keydown", onWindowKeyDown);
     window.addEventListener("click", onWindowClick);
     return () => {
+      disposed = true;
+      unlistenClose?.();
       clearTimeout(updateTimer);
       clearInterval(timer);
+      window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("keydown", onWindowKeyDown);
       window.removeEventListener("click", onWindowClick);
     };

@@ -1,5 +1,5 @@
 use crate::ai_tracker::{
-    detect_rgb_frame_sahi_tiled, detect_rgb_frame_with_thresh, get_ort_env,
+    detect_rgb_frame_sahi_tiled, detect_rgb_frame_with_thresh,
     resolve_yolox_model_path, with_yolox_session, DetectedObject,
 };
 use crate::ffmpeg;
@@ -61,14 +61,7 @@ pub fn resolve_seg_model_path(app: Option<&tauri::AppHandle>) -> Option<PathBuf>
 }
 
 fn load_seg_session(model_path: &Path) -> Result<(Session, u32, u32), String> {
-    let env = get_ort_env()?;
-    let threads = crate::ai_tracker::recommended_onnx_intra_threads();
-    let session = Session::builder(env)
-        .map_err(|e| format!("Gagal membuat ONNX session builder segmentasi: {}", e))?
-        .with_intra_threads(threads)
-        .map_err(|e| format!("Gagal mengatur thread ONNX segmentasi: {}", e))?
-        .commit_from_file(model_path)
-        .map_err(|e| format!("Gagal memuat model segmentasi '{}': {}", model_path.display(), e))?;
+    let (session, _ep) = crate::ai_tracker::build_accelerated_session(model_path)?;
 
     let (mut in_h, mut in_w) = (320u32, 320u32);
     if let Some(first_input) = session.inputs().first() {
@@ -438,7 +431,7 @@ fn segment_players_in_frame_onnx_blocking(
     time_sec: f64,
 ) -> Result<PlayerSilhouetteMaskDto, String> {
     let yolox_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model YOLOX tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model deteksi pemain ONNX (yolo26s.onnx / yolo26m.onnx) tidak ditemukan.".to_string())?;
     let seg_path = resolve_seg_model_path(Some(&app))
         .ok_or_else(|| "Model segmentasi U2NetP ONNX tidak ditemukan.".to_string())?;
 
@@ -526,7 +519,7 @@ fn segment_players_range_onnx_blocking(
         return Err("Ekspor dibatalkan oleh pengguna.".to_string());
     }
     let yolox_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model YOLOX tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model deteksi pemain ONNX (yolo26s.onnx / yolo26m.onnx) tidak ditemukan.".to_string())?;
     let seg_path = resolve_seg_model_path(Some(&app))
         .ok_or_else(|| "Model segmentasi U2NetP ONNX tidak ditemukan.".to_string())?;
 

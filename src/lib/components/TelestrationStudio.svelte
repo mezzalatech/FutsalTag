@@ -195,11 +195,39 @@
   }
 
   function saveIfChangedSilently() {
-    if (!activeClip) return;
+    if (!activeClip || activeClip.id !== loadedClipId) return;
     if (getEditableTelestrationSnapshot() !== savedClipSnapshot) {
       handleSave(true);
     }
   }
+
+  $effect(() => {
+    void [
+      loadedClipId,
+      drawings,
+      pauseDuration,
+      voiceoverAudio,
+      voiceoverTranscript,
+      subtitleCues,
+      burnSubtitle,
+      freezeTime,
+      freezeStops,
+      speedSegments,
+      appendCleanReplay,
+    ];
+    if (!activeClip || activeClip.id !== loadedClipId || projectStore.hasUnsavedChanges) return;
+    const timer = setTimeout(() => {
+      if (
+        activeClip &&
+        activeClip.id === loadedClipId &&
+        !projectStore.hasUnsavedChanges &&
+        getEditableTelestrationSnapshot() !== savedClipSnapshot
+      ) {
+        projectStore.markDirty();
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  });
   const selectedFreezeStop = $derived(
     freezeStops.find((s) => s.id === selectedFreezeStopId) ?? null,
   );
@@ -358,6 +386,12 @@
   let freezeStartedAtMs = 0;
   let freezeInterval: any = null;
   let rafId: number | null = null;
+  type VideoWithRVFC = HTMLVideoElement & {
+    requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+    cancelVideoFrameCallback?: (handle: number) => void;
+  };
+  let rvfcId: number | null = null;
+  let rvfcActive = false;
 
   // AI Tracking & Chroma-Key Floor Cutout state
   let isMultiTracking = $state(false);
@@ -367,7 +401,7 @@
   let singleTrackProgress = $state(0);
   let singleTrackAbortController: AbortController | null = null;
   let multiTrackAbortController: AbortController | null = null;
-  let aiEngineLabel = $state<string>("ONNX YOLOX-Nano");
+  let aiEngineLabel = $state<string>("ONNX YOLO26");
   let detectedTracks = $state<MultiPlayerTrack[]>([]);
   let isSamplingFloor = $state(false);
   let isDetectingCutout = $state(false);
@@ -574,6 +608,8 @@
   const PALETTE = [
     "#00f0ff", // Cyan Neon
     "#10b981", // Emerald Green
+    "#facc15", // Bright Yellow
+    "#f97316", // Orange
     "#f59e0b", // Amber
     "#ef4444", // Red
     "#ec4899", // Pink
@@ -581,6 +617,15 @@
     "#ffffff", // White
     "#38bdf8", // Sky Blue
   ];
+
+  function applyColor(hex: string) {
+    activeColor = hex;
+    if (selectedElement) {
+      selectedElement.color = hex;
+      drawings = [...drawings];
+      drawCanvas();
+    }
+  }
 
   function loadClipState(clip: VideoTagEvent, seekVideo: boolean = true) {
     loadedClipId = clip.id;
@@ -653,6 +698,9 @@
   });
 
   onMount(() => {
+    const unregisterPendingFlusher = projectStore.registerPendingEditFlusher(
+      saveIfChangedSilently,
+    );
     if (activeClip) {
       loadClipState(activeClip, false);
     }
@@ -757,6 +805,7 @@
     }
 
     return () => {
+      unregisterPendingFlusher();
       saveIfChangedSilently();
       stopPreviewVoiceover();
       window.removeEventListener("resize", syncCanvasSize);
@@ -946,63 +995,110 @@
   let lastIdleDrawAtMs = 0;
   let lastIdleDrawSig = "";
 
+  $effect(() => {
+    const vid = videoEl as VideoWithRVFC | null;
+    if (!vid || typeof vid.requestVideoFrameCallback !== "function") {
+      rvfcActive = false;
+      return;
+    }
+    let alive = true;
+    rvfcActive = true;
+    const onFrame = (_now: number, meta: { mediaTime: number }) => {
+      if (!alive || vid !== videoEl) return;
+      if (!vid.paused) {
+        syncPlaybackAtTime(meta.mediaTime);
+        drawCanvas();
+      }
+      rvfcId = vid.requestVideoFrameCallback!(onFrame);
+    };
+    rvfcId = vid.requestVideoFrameCallback(onFrame);
+    return () => {
+      alive = false;
+      rvfcActive = false;
+      if (rvfcId !== null && typeof vid.cancelVideoFrameCallback === "function") {
+        vid.cancelVideoFrameCallback(rvfcId);
+      }
+      rvfcId = null;
+    };
+  });
+
+  function syncPlaybackAtTime(t: number) {
+    if (!videoEl || videoEl.paused) return;
+    currentTime = t;
+
+    if (!isHoldingLiveFollow && !isReplayPass && speedSegments.length > 0) {
+      const activeSeg = speedSegments.find(
+        (s) => currentTime >= s.startTime && currentTime < s.endTime,
+      );
+      const desiredRate = activeSeg ? activeSeg.rate : 1.0;
+      if (Math.abs(videoEl.playbackRate - desiredRate) > 0.01) {
+        videoEl.playbackRate = desiredRate;
+      }
+    }
+
+    // Multi Freeze-Frame Stop trigger during Broadcast Preview (skipped in clean replay pass)
+    if (isPreviewing && !isFreezeActive && !isReplayPass) {
+      const stops = getEffectiveFreezeStops();
+      const hit = stops.find(
+        (s) =>
+          !triggeredStopIds.has(s.id) &&
+          currentTime >= s.time &&
+          currentTime < s.time + 0.35,
+      );
+      if (hit) {
+        triggeredStopIds.add(hit.id);
+        videoEl.currentTime = hit.time;
+        currentTime = hit.time;
+        triggerFreezeCountdown(hit.duration, hit.label || "ANALISIS FREEZE-FRAME");
+      }
+    }
+
+    // Restrict playback to active clip during preview or live follow-drag
+    if (activeClip && currentTime >= activeClip.endTime) {
+      if (isPreviewing && appendCleanReplay && !isReplayPass) {
+        isReplayPass = true;
+        videoEl.playbackRate = 1.0;
+        videoEl.currentTime = activeClip.startTime;
+        currentTime = activeClip.startTime;
+      } else {
+        videoEl.pause();
+        videoEl.playbackRate = 1.0;
+        isPlaying = false;
+        isPreviewing = false;
+        isFreezeActive = false;
+        isReplayPass = false;
+        stopPreviewVoiceover();
+        triggeredStopIds.clear();
+        if (isHoldingLiveFollow) {
+          isHoldingLiveFollow = false;
+          isLiveFollowDrag = false;
+          exportNotice = `Live Follow selesai (${selectedElement?.keyframes?.length ?? 0} keyframe halus Catmull-Rom)!`;
+          setTimeout(() => (exportNotice = null), 4000);
+        }
+        videoEl.currentTime = activeClip.startTime;
+        currentTime = activeClip.startTime;
+      }
+    }
+  }
+
   function renderLoop() {
-    if (videoEl && !videoEl.paused) {
-      currentTime = videoEl.currentTime;
+    const playingWithRvfc = Boolean(videoEl && !videoEl.paused && rvfcActive);
+    if (videoEl && !videoEl.paused && !rvfcActive) {
+      syncPlaybackAtTime(videoEl.currentTime);
+    }
 
-      if (!isHoldingLiveFollow && !isReplayPass && speedSegments.length > 0) {
-        const activeSeg = speedSegments.find(
-          (s) => currentTime >= s.startTime && currentTime < s.endTime,
-        );
-        const desiredRate = activeSeg ? activeSeg.rate : 1.0;
-        if (Math.abs(videoEl.playbackRate - desiredRate) > 0.01) {
-          videoEl.playbackRate = desiredRate;
-        }
-      }
-
-      // Multi Freeze-Frame Stop trigger during Broadcast Preview (skipped in clean replay pass)
-      if (isPreviewing && !isFreezeActive && !isReplayPass) {
-        const stops = getEffectiveFreezeStops();
-        const hit = stops.find(
-          (s) =>
-            !triggeredStopIds.has(s.id) &&
-            currentTime >= s.time &&
-            currentTime < s.time + 0.35,
-        );
-        if (hit) {
-          triggeredStopIds.add(hit.id);
-          videoEl.currentTime = hit.time;
-          currentTime = hit.time;
-          triggerFreezeCountdown(hit.duration, hit.label || "ANALISIS FREEZE-FRAME");
-        }
-      }
-
-      // Restrict playback to active clip during preview or live follow-drag
-      if (activeClip && currentTime >= activeClip.endTime) {
-        if (isPreviewing && appendCleanReplay && !isReplayPass) {
-          isReplayPass = true;
-          videoEl.playbackRate = 1.0;
-          videoEl.currentTime = activeClip.startTime;
-          currentTime = activeClip.startTime;
-        } else {
-          videoEl.pause();
-          videoEl.playbackRate = 1.0;
-          isPlaying = false;
-          isPreviewing = false;
-          isFreezeActive = false;
-          isReplayPass = false;
-          stopPreviewVoiceover();
-          triggeredStopIds.clear();
-          if (isHoldingLiveFollow) {
-            isHoldingLiveFollow = false;
-            isLiveFollowDrag = false;
-            exportNotice = `Live Follow selesai (${selectedElement?.keyframes?.length ?? 0} keyframe halus Catmull-Rom)!`;
-            setTimeout(() => (exportNotice = null), 4000);
-          }
-          videoEl.currentTime = activeClip.startTime;
-          currentTime = activeClip.startTime;
-        }
-      }
+    if (
+      playingWithRvfc &&
+      !inProgressDrawing &&
+      !isDraggingSelected &&
+      !activeCornerDrag &&
+      !activeCurveControl &&
+      activePointDragIdx === null &&
+      !isResizingSingle &&
+      !isLiveFollowDrag
+    ) {
+      rafId = requestAnimationFrame(renderLoop);
+      return;
     }
 
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -1019,7 +1115,7 @@
         isResizingSingle ||
         isLiveFollowDrag,
     );
-    const sig = `${currentTime.toFixed(3)}|${drawings.length}|${selectedElementId ?? ""}|${selectedElement?.label ?? ""}|${activeTool}|${hoveredPlayerBoxIdx ?? ""}|${isPitchCalibrated}|${projectStore.chromaFloorConfig.enabled}|${detectedFrameBoxes.length}`;
+    const sig = `${currentTime.toFixed(3)}|${drawings.length}|${selectedElementId ?? ""}|${selectedElement?.color ?? ""}|${selectedElement?.label ?? ""}|${activeTool}|${hoveredPlayerBoxIdx ?? ""}|${isPitchCalibrated}|${projectStore.chromaFloorConfig.enabled}|${detectedFrameBoxes.length}`;
 
     if (isActivelyAnimating || sig !== lastIdleDrawSig || nowMs - lastIdleDrawAtMs >= 140) {
       lastIdleDrawSig = sig;
@@ -2392,7 +2488,7 @@
         projectStore.videoFilePath,
         start,
         end,
-        8,
+        10,
       );
       if (result.tracks.length === 0) {
         exportNotice =
@@ -2717,7 +2813,7 @@
 
     isSingleTracking = true;
     singleTrackProgress = 0;
-    exportNotice = `Guided Re-Track (${pins.length} pin terkunci) via ROI YOLOX...`;
+    exportNotice = `Guided Re-Track (${pins.length} pin terkunci) via ROI YOLO26...`;
 
     try {
       const res = await trackGuidedAnchorsOnnx({
@@ -4077,21 +4173,25 @@
       <div class="color-swatches">
         {#each PALETTE as color}
           <button
+            type="button"
             class="swatch"
             style="background-color: {color}"
-            class:selected={activeColor === color}
-            onclick={() => {
-              activeColor = color;
-              if (selectedElement) {
-                selectedElement.color = color;
-                drawings = [...drawings];
-              }
-            }}
+            class:selected={(selectedElement?.color || activeColor).toLowerCase() === color.toLowerCase()}
+            onclick={() => applyColor(color)}
             aria-label="Pilih warna {color}"
             title="Warna: {color}"
           ></button>
         {/each}
       </div>
+      <label class="color-picker-row" title="Pilih warna kustom bebas">
+        <input
+          type="color"
+          class="native-color-input"
+          value={selectedElement?.color || activeColor}
+          oninput={(e) => applyColor((e.currentTarget as HTMLInputElement).value)}
+        />
+        <span class="color-hex-badge">{(selectedElement?.color || activeColor).toUpperCase()}</span>
+      </label>
     </div>
 
     <!-- CANVAS & VIDEO VIEWER -->
@@ -4642,6 +4742,34 @@
 
           <div class="prop-row">
             <div class="prop-zoom-hdr">
+              <span class="prop-label">Warna Tool:</span>
+              <label class="color-picker-inline" title="Pilih warna kustom sesuai jersey">
+                <input
+                  type="color"
+                  class="native-color-input"
+                  value={selectedElement.color || activeColor}
+                  oninput={(e) => applyColor((e.currentTarget as HTMLInputElement).value)}
+                />
+                <span class="color-hex-badge">{(selectedElement.color || activeColor).toUpperCase()}</span>
+              </label>
+            </div>
+            <div class="color-swatches prop-color-swatches">
+              {#each PALETTE as color}
+                <button
+                  type="button"
+                  class="swatch swatch-sm"
+                  style="background-color: {color}"
+                  class:selected={(selectedElement.color || activeColor).toLowerCase() === color.toLowerCase()}
+                  onclick={() => applyColor(color)}
+                  aria-label="Ubah warna elemen ke {color}"
+                  title="Warna: {color}"
+                ></button>
+              {/each}
+            </div>
+          </div>
+
+          <div class="prop-row">
+            <div class="prop-zoom-hdr">
               <span class="prop-label">Ukuran Tool:</span>
               <div style="display:flex;align-items:center;gap:5px;">
                 <span class="kf-count-pill">
@@ -5086,7 +5214,7 @@
             class="btn-kf-add"
             style="width: 100%; justify-content: center; margin-top: 4px;"
             onclick={triggerSingleElementTracking}
-            title="Lacak posisi elemen ini otomatis sepanjang klip (ROI YOLOX + Spatial NCC)"
+            title="Lacak posisi elemen ini otomatis sepanjang klip (ROI YOLO26 + Spatial NCC)"
           >
             <Activity size={13} />
             <span
@@ -5899,17 +6027,60 @@
 
   .color-swatches {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+  }
+
+  .prop-color-swatches {
+    grid-template-columns: repeat(5, 1fr);
     gap: 6px;
+    padding-top: 2px;
   }
 
   .swatch {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
     border: 2px solid transparent;
     cursor: pointer;
     transition: transform 0.1s;
+  }
+
+  .swatch-sm {
+    width: 20px;
+    height: 20px;
+  }
+
+  .color-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    cursor: pointer;
+  }
+
+  .color-picker-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+
+  .native-color-input {
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid #33517a;
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .color-hex-badge {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    color: #cbd5e1;
+    letter-spacing: 0.03em;
   }
 
   .swatch:hover {

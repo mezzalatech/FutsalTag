@@ -137,8 +137,8 @@ export function computeFloorMatchAlpha(
   const dH = (Math.min(rawDh, 360 - rawDh) / 180) * 100 * (Math.min(s, ts) / 100);
   const dS = Math.abs(s - ts) * 0.65;
   const dV = Math.abs(v - tv) * 0.45;
-  const dRgb = Math.hypot(r - tr, g - tg, b - tb) / 4.416;
-  const dist = 0.55 * Math.hypot(dH, dS, dV) + 0.45 * dRgb;
+  const dRgb = Math.sqrt((r - tr) * (r - tr) + (g - tg) * (g - tg) + (b - tb) * (b - tb)) / 4.416;
+  const dist = 0.55 * Math.sqrt(dH * dH + dS * dS + dV * dV) + 0.45 * dRgb;
 
   const tol = Math.max(5, cfg.tolerance);
   const feather = Math.max(1, cfg.feather);
@@ -170,7 +170,7 @@ export function applyFloorChromaMask(
     allowMaskCache &&
     sampleTimeSec !== undefined &&
     sig === lastChromaMaskSig &&
-    Math.abs(sampleTimeSec - lastChromaMaskTime) < 0.055 &&
+    Math.abs(sampleTimeSec - lastChromaMaskTime) < 0.10 &&
     maskAlphaCanvas.width === maskW &&
     maskAlphaCanvas.height === maskH
   ) {
@@ -462,8 +462,8 @@ export function renderDrawingsToCanvas(
             effectiveOpts.videoEl,
             effectiveOpts.chromaConfig,
             effectiveOpts.detectedBoxes,
-            effectiveOpts.isRealtimePlayback ? Math.min(360, width) : Math.min(640, width),
-            effectiveOpts.isRealtimePlayback ? Math.min(202, height) : Math.min(360, height),
+            effectiveOpts.isRealtimePlayback ? Math.min(240, width) : Math.min(640, width),
+            effectiveOpts.isRealtimePlayback ? Math.min(135, height) : Math.min(360, height),
             currentTime,
             Boolean(effectiveOpts.isRealtimePlayback)
           );

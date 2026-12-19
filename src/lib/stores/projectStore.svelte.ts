@@ -334,6 +334,25 @@ class ProjectStore {
     this.hasUnsavedChanges = true;
   }
 
+  private pendingEditFlushers = new Set<() => void>();
+
+  registerPendingEditFlusher(flusher: () => void): () => void {
+    this.pendingEditFlushers.add(flusher);
+    return () => {
+      this.pendingEditFlushers.delete(flusher);
+    };
+  }
+
+  flushPendingEdits(): void {
+    for (const flusher of this.pendingEditFlushers) {
+      try {
+        flusher();
+      } catch {
+        // Never block save, autosave, or close on a stale flusher
+      }
+    }
+  }
+
   // Full NLE Tag Undo/Redo History Stack
   private tagHistoryPast: { label: string; tags: VideoTagEvent[] }[] = [];
   private tagHistoryFuture: { label: string; tags: VideoTagEvent[] }[] = [];
@@ -1919,6 +1938,7 @@ class ProjectStore {
   }
 
   exportProjectJson(): string {
+    this.flushPendingEdits();
     const projectData = {
       format: 'futsaltag-project',
       version: '1.2',
@@ -2547,6 +2567,7 @@ class ProjectStore {
   }
 
   async runAutoSave(): Promise<boolean> {
+    this.flushPendingEdits();
     if (!this.hasUnsavedChanges || (this.tags.length === 0 && !this.videoSrc)) return false;
     try {
       const json = this.exportProjectJson();
@@ -2687,6 +2708,7 @@ class ProjectStore {
   }
 
   confirmDiscardIfDirty(actionLabel = 'melanjutkan'): boolean {
+    this.flushPendingEdits();
     if (!this.hasUnsavedChanges || (this.tags.length === 0 && !this.videoSrc)) return true;
     if (typeof window === 'undefined') return true;
     return window.confirm(

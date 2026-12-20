@@ -2048,6 +2048,8 @@ pub fn export_whatsapp_clip_ffmpeg_sync(
     ];
     if !info.has_audio {
         args.extend([
+            "-t".into(),
+            format!("{:.3}", duration_sec.max(0.2)),
             "-f".into(),
             "lavfi".into(),
             "-i".into(),
@@ -2328,10 +2330,21 @@ pub fn export_formatted_clip_ffmpeg_sync(
     }
     args.extend(["-i".into(), input_path.clone()]);
     let mut next_input_idx = 1usize;
+    let effective_dur = duration_sec.map(|d| d.max(0.2)).or_else(|| {
+        let rem = info.duration - start_sec.unwrap_or(0.0);
+        if rem.is_finite() && rem > 0.05 {
+            Some(rem.max(0.2))
+        } else {
+            None
+        }
+    });
 
     let audio_in = if info.has_audio {
         "0:a:0".to_string()
     } else {
+        if let Some(dur) = effective_dur {
+            args.extend(["-t".into(), format!("{:.3}", dur)]);
+        }
         args.extend([
             "-f".into(),
             "lavfi".into(),
@@ -2360,8 +2373,10 @@ pub fn export_formatted_clip_ffmpeg_sync(
         None
     };
 
-    if let Some(dur) = duration_sec {
-        args.extend(["-t".into(), format!("{:.3}", dur.max(0.2))]);
+    if let Some(dur) = duration_sec.map(|d| d.max(0.2)).or_else(|| {
+        if !info.has_audio { effective_dur } else { None }
+    }) {
+        args.extend(["-t".into(), format!("{:.3}", dur)]);
     }
 
     let (vf_opt, fc_opt) = if let (Some(f_idx), Some((_, vf))) = (vframe_idx_opt, &vframe_spec) {

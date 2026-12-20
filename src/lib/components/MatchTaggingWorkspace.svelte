@@ -17,6 +17,10 @@
     type FreezeStopExportPayload,
   } from "$lib/export/freezeStops";
   import { buildWatermarkExportPayload } from "$lib/export/watermark";
+  import {
+    formatVerticalClipTitle,
+    renderVerticalFrameCardDataUrl,
+  } from "$lib/export/verticalFrameRenderer";
   import type {
     VideoTagEvent,
     TagCategory,
@@ -1371,6 +1375,38 @@
             watermark: passWatermark,
           });
         }
+        const useVerticalCard =
+          opts.aspectRatio === "9:16" &&
+          projectStore.verticalFrameConfig.mode === "pro-card";
+        let verticalFramePayload: {
+          frame_base64: string;
+          video_y: number;
+          video_h: number;
+          video_fit: string;
+          focus_x: number;
+          focus_points: [number, number][];
+        } | null = null;
+        if (useVerticalCard) {
+          const card = await renderVerticalFrameCardDataUrl({
+            width: targetHeight,
+            height: renderW,
+            config: projectStore.verticalFrameConfig,
+            clipTitle: formatVerticalClipTitle(tag.title || tag.category || ""),
+            fallbackClubLogoDataUrl: projectStore.clubLogoDataUrl,
+            drawings: useTel ? tag.drawings || [] : [],
+            startTime: tag.startTime,
+            endTime: tag.endTime,
+            freezeStops: effectiveStops,
+          });
+          verticalFramePayload = {
+            frame_base64: card.framePngBase64,
+            video_y: card.videoY,
+            video_h: card.videoH,
+            video_fit: card.videoFit,
+            focus_x: card.focusX,
+            focus_points: card.focusPoints,
+          };
+        }
         if (needsFormatPass) {
           await invoke<string>("export_formatted_clip_ffmpeg", {
             inputPath: burnTarget,
@@ -1379,10 +1415,39 @@
             crf: opts.crf,
             vertical9x16: opts.aspectRatio === "9:16",
             removeInput: true,
-            watermark: watermarkPayload,
+            watermark: useVerticalCard ? null : watermarkPayload,
+            verticalFrame: verticalFramePayload,
           });
         }
       } else if (needsFormatPass) {
+        const useVerticalCard =
+          opts.aspectRatio === "9:16" &&
+          projectStore.verticalFrameConfig.mode === "pro-card";
+        let verticalFramePayload: {
+          frame_base64: string;
+          video_y: number;
+          video_h: number;
+          video_fit: string;
+          focus_x: number;
+          focus_points: [number, number][];
+        } | null = null;
+        if (useVerticalCard) {
+          const card = await renderVerticalFrameCardDataUrl({
+            width: targetHeight,
+            height: renderW,
+            config: projectStore.verticalFrameConfig,
+            clipTitle: formatVerticalClipTitle(tag.title || tag.category || ""),
+            fallbackClubLogoDataUrl: projectStore.clubLogoDataUrl,
+          });
+          verticalFramePayload = {
+            frame_base64: card.framePngBase64,
+            video_y: card.videoY,
+            video_h: card.videoH,
+            video_fit: card.videoFit,
+            focus_x: card.focusX,
+            focus_points: card.focusPoints,
+          };
+        }
         await invoke<string>("export_formatted_clip_ffmpeg", {
           inputPath: path,
           outputPath: outPath,
@@ -1391,7 +1456,8 @@
           targetHeight,
           crf: opts.crf,
           vertical9x16: opts.aspectRatio === "9:16",
-          watermark: watermarkPayload,
+          watermark: useVerticalCard ? null : watermarkPayload,
+          verticalFrame: verticalFramePayload,
         });
       } else {
         await invoke<string>("render_video_clip_ffmpeg", {

@@ -72,6 +72,13 @@
     type FreezeStopExportPayload,
   } from "$lib/export/freezeStops";
   import { buildWatermarkExportPayload } from "$lib/export/watermark";
+  import {
+    VERTICAL_FRAME_PRESETS,
+    drawVerticalFrameCard,
+    formatVerticalClipTitle,
+    loadImageSafe,
+    renderVerticalFrameCardDataUrl,
+  } from "$lib/export/verticalFrameRenderer";
   import { hasAnimatedTelestration } from "$lib/tracking/playerTracker";
   import {
     estimateExportSizeMb,
@@ -450,6 +457,70 @@
   let outputResolution = $state<ExportResolution>("1080p");
   let outputAspectRatio = $state<ExportAspectRatio>("16:9");
   let outputCrf = $state<ExportCrfPreset>(23);
+  let verticalPreviewCanvas = $state<HTMLCanvasElement | null>(null);
+  let verticalLogoInputEl = $state<HTMLInputElement | undefined>(undefined);
+  let cachedVerticalLogoImg = $state<HTMLImageElement | null>(null);
+  let cachedVerticalLogoSrc = "";
+
+  $effect(() => {
+    const vf = projectStore.verticalFrameConfig;
+    const src = vf.showLogo ? vf.customLogoDataUrl || projectStore.clubLogoDataUrl || "" : "";
+    if (src === cachedVerticalLogoSrc) return;
+    cachedVerticalLogoSrc = src;
+    if (!src) {
+      cachedVerticalLogoImg = null;
+      return;
+    }
+    let cancelled = false;
+    loadImageSafe(src).then((img) => {
+      if (!cancelled && cachedVerticalLogoSrc === src) {
+        cachedVerticalLogoImg = img;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  $effect(() => {
+    if (outputAspectRatio !== "9:16" || !verticalPreviewCanvas) return;
+    const ctx = verticalPreviewCanvas.getContext("2d");
+    if (!ctx) return;
+    const cfg = projectStore.verticalFrameConfig;
+    const previewTitle = formatVerticalClipTitle(
+      activePreviewClip?.tag.title ||
+        activePreviewClip?.tag.category ||
+        "INDIVIDUAL ATTACKING ACTION",
+    );
+    drawVerticalFrameCard(
+      ctx,
+      verticalPreviewCanvas.width,
+      verticalPreviewCanvas.height,
+      cfg,
+      {
+        clipTitle: previewTitle,
+        logoImg: cachedVerticalLogoImg,
+        includeSampleVideo: true,
+      },
+    );
+  });
+
+  function handleVerticalLogoSelected(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        projectStore.updateVerticalFrameConfig({
+          customLogoDataUrl: reader.result,
+          showLogo: true,
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+    input.value = "";
+  }
   let isExporting = $state(false);
   let isExportCancelled = $state(false);
   let exportProgress = $state(0);
@@ -1169,8 +1240,44 @@
             freezeStopsPayload.length > 0 ||
             hasSpeeds ||
             appendCleanReplay;
+          const useVerticalCard =
+            outputAspectRatio === "9:16" &&
+            projectStore.verticalFrameConfig.mode === "pro-card";
           const passWatermark =
-            needsBurnPass && needsFormatPass ? null : watermarkPayload;
+            (needsBurnPass && needsFormatPass) || useVerticalCard
+              ? null
+              : watermarkPayload;
+          let verticalFramePayload: {
+            frame_base64: string;
+            video_y: number;
+            video_h: number;
+            video_fit: string;
+            focus_x: number;
+            focus_points: [number, number][];
+          } | null = null;
+          if (useVerticalCard) {
+            const card = await renderVerticalFrameCardDataUrl({
+              width: stillW,
+              height: stillH,
+              config: projectStore.verticalFrameConfig,
+              clipTitle: formatVerticalClipTitle(
+                tag.title || tag.category || clip.matchTitle || "",
+              ),
+              fallbackClubLogoDataUrl: projectStore.clubLogoDataUrl,
+              drawings,
+              startTime: tag.startTime,
+              endTime: tag.endTime,
+              freezeStops: effectiveStops,
+            });
+            verticalFramePayload = {
+              frame_base64: card.framePngBase64,
+              video_y: card.videoY,
+              video_h: card.videoH,
+              video_fit: card.videoFit,
+              focus_x: card.focusX,
+              focus_points: card.focusPoints,
+            };
+          }
 
           let burnOutputPath = outPath;
           if (needsBurnPass && needsFormatPass) {
@@ -1247,7 +1354,8 @@
               targetHeight,
               crf: outputCrf,
               vertical9x16: outputAspectRatio === "9:16",
-              watermark: watermarkPayload,
+              watermark: useVerticalCard ? null : watermarkPayload,
+              verticalFrame: verticalFramePayload,
             });
           } else {
             await invoke<string>("render_video_clip_ffmpeg", {
@@ -1269,7 +1377,8 @@
               crf: outputCrf,
               vertical9x16: outputAspectRatio === "9:16",
               removeInput: true,
-              watermark: watermarkPayload,
+              watermark: useVerticalCard ? null : watermarkPayload,
+              verticalFrame: verticalFramePayload,
             });
           }
         };
@@ -2755,6 +2864,372 @@
                 </button>
               </div>
             </div>
+
+            {#if outputAspectRatio === "9:16"}
+              {@const vf = projectStore.verticalFrameConfig}
+              <div class="vf-editor-box">
+                <input
+                  bind:this={verticalLogoInputEl}
+                  type="file"
+                  accept="image/*"
+                  class="hidden"
+                  onchange={handleVerticalLogoSelected}
+                />
+                <div class="vf-editor-hdr">
+                  <span class="res-title">Bingkai 9:16 Kustom</span>
+                  <div class="res-buttons">
+                    <button
+                      type="button"
+                      class="btn-res"
+                      class:active={vf.mode === "pro-card"}
+                      onclick={() =>
+                        projectStore.updateVerticalFrameConfig({
+                          mode: "pro-card",
+                        })}
+                    >
+                      Kartu Pro
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-res"
+                      class:active={vf.mode === "blur"}
+                      onclick={() =>
+                        projectStore.updateVerticalFrameConfig({
+                          mode: "blur",
+                        })}
+                    >
+                      Blur Polos
+                    </button>
+                  </div>
+                </div>
+
+                {#if vf.mode === "pro-card"}
+                  <div class="vf-editor-body">
+                    <canvas
+                      bind:this={verticalPreviewCanvas}
+                      width="540"
+                      height="960"
+                      class="vf-preview-canvas"
+                      aria-label="Preview bingkai 9:16"
+                    ></canvas>
+
+                    <div class="vf-controls-col">
+                      <div class="vf-presets">
+                        {#each VERTICAL_FRAME_PRESETS as p (p.id)}
+                          <button
+                            type="button"
+                            class="btn-res"
+                            class:active={vf.bgColor.toUpperCase() === p.bgColor &&
+                              vf.accentColor.toUpperCase() === p.accentColor &&
+                              vf.footerBgColor.toUpperCase() === p.footerBgColor}
+                            onclick={() =>
+                              projectStore.updateVerticalFrameConfig({
+                                bgColor: p.bgColor,
+                                accentColor: p.accentColor,
+                                secondaryColor: p.secondaryColor,
+                                footerBgColor: p.footerBgColor,
+                              })}
+                          >
+                            {p.label}
+                          </button>
+                        {/each}
+                      </div>
+
+                      <label class="vf-field">
+                        <span>Nama Brand / Header</span>
+                        <input
+                          type="text"
+                          value={vf.brandName}
+                          maxlength="36"
+                          placeholder="ARF FUTSALTAG"
+                          oninput={(e) =>
+                            projectStore.updateVerticalFrameConfig({
+                              brandName: (e.currentTarget as HTMLInputElement)
+                                .value,
+                            })}
+                        />
+                      </label>
+
+                      <div class="vf-logo-row">
+                        <label class="vf-check">
+                          <input
+                            type="checkbox"
+                            checked={vf.showLogo}
+                            onchange={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                showLogo: (e.currentTarget as HTMLInputElement)
+                                  .checked,
+                              })}
+                          />
+                          <span>Logo</span>
+                        </label>
+                        <button
+                          type="button"
+                          class="btn-res"
+                          onclick={() => verticalLogoInputEl?.click()}
+                        >
+                          {vf.customLogoDataUrl ? "Ganti Logo" : "Upload Logo"}
+                        </button>
+                        {#if vf.customLogoDataUrl}
+                          <button
+                            type="button"
+                            class="btn-res"
+                            onclick={() =>
+                              projectStore.updateVerticalFrameConfig({
+                                customLogoDataUrl: null,
+                              })}
+                          >
+                            Reset
+                          </button>
+                        {/if}
+                      </div>
+
+                      <div class="vf-two-col">
+                        <label class="vf-field">
+                          <span>ID Instagram</span>
+                          <input
+                            type="text"
+                            value={vf.instagramHandle}
+                            maxlength="40"
+                            placeholder="@akun.ig"
+                            oninput={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                instagramHandle: (
+                                  e.currentTarget as HTMLInputElement
+                                ).value,
+                              })}
+                          />
+                        </label>
+                        <label class="vf-field">
+                          <span>ID TikTok</span>
+                          <input
+                            type="text"
+                            value={vf.tiktokHandle}
+                            maxlength="40"
+                            placeholder="@akun.tiktok"
+                            oninput={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                tiktokHandle: (
+                                  e.currentTarget as HTMLInputElement
+                                ).value,
+                              })}
+                          />
+                        </label>
+                      </div>
+
+                      <div class="vf-logo-row">
+                        <span class="vf-mini-lbl">Judul:</span>
+                        <button
+                          type="button"
+                          class="btn-res"
+                          class:active={vf.titleMode === "auto"}
+                          onclick={() =>
+                            projectStore.updateVerticalFrameConfig({
+                              titleMode: "auto",
+                            })}
+                        >
+                          Otomatis Klip
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-res"
+                          class:active={vf.titleMode === "manual"}
+                          onclick={() =>
+                            projectStore.updateVerticalFrameConfig({
+                              titleMode: "manual",
+                            })}
+                        >
+                          Tetap
+                        </button>
+                      </div>
+
+                      {#if vf.titleMode === "manual"}
+                        <label class="vf-field">
+                          <span>Teks Judul Tetap</span>
+                          <input
+                            type="text"
+                            value={vf.manualTitle}
+                            maxlength="80"
+                            oninput={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                manualTitle: (
+                                  e.currentTarget as HTMLInputElement
+                                ).value,
+                              })}
+                          />
+                        </label>
+                      {/if}
+
+                      <label class="vf-field">
+                        <span>Subjudul Opsional</span>
+                        <input
+                          type="text"
+                          value={vf.subtitleText}
+                          maxlength="60"
+                          placeholder="Mis. Babak 1 · PFL"
+                          oninput={(e) =>
+                            projectStore.updateVerticalFrameConfig({
+                              subtitleText: (
+                                e.currentTarget as HTMLInputElement
+                              ).value,
+                            })}
+                        />
+                      </label>
+
+                      <div class="vf-logo-row">
+                        <span class="vf-mini-lbl">Video:</span>
+                        <button
+                          type="button"
+                          class="btn-res"
+                          class:active={vf.videoFit === "zoom"}
+                          onclick={() =>
+                            projectStore.updateVerticalFrameConfig({
+                              videoFit: "zoom",
+                            })}
+                        >
+                          Zoom 4:5
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-res"
+                          class:active={vf.videoFit === "contain"}
+                          onclick={() =>
+                            projectStore.updateVerticalFrameConfig({
+                              videoFit: "contain",
+                            })}
+                        >
+                          Utuh 16:9
+                        </button>
+                      </div>
+
+                      {#if vf.videoFit === "zoom"}
+                        <div class="vf-logo-row">
+                          <span class="vf-mini-lbl">Fokus:</span>
+                          {#each [
+                            { id: "auto-ai", label: "Auto AI" },
+                            { id: "left", label: "Kiri" },
+                            { id: "center", label: "Tengah" },
+                            { id: "right", label: "Kanan" },
+                          ] as opt (opt.id)}
+                            <button
+                              type="button"
+                              class="btn-res"
+                              class:active={vf.cropFocus === opt.id}
+                              onclick={() =>
+                                projectStore.updateVerticalFrameConfig({
+                                  cropFocus: opt.id as
+                                    | "auto-ai"
+                                    | "left"
+                                    | "center"
+                                    | "right",
+                                })}
+                            >
+                              {opt.label}
+                            </button>
+                          {/each}
+                        </div>
+                      {/if}
+
+                      <div class="vf-checks-row">
+                        <label class="vf-check">
+                          <input
+                            type="checkbox"
+                            checked={vf.showFooter}
+                            onchange={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                showFooter: (
+                                  e.currentTarget as HTMLInputElement
+                                ).checked,
+                              })}
+                          />
+                          <span>Footer</span>
+                        </label>
+                        <label class="vf-check">
+                          <input
+                            type="checkbox"
+                            checked={vf.showCorners}
+                            onchange={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                showCorners: (
+                                  e.currentTarget as HTMLInputElement
+                                ).checked,
+                              })}
+                          />
+                          <span>Diagonal</span>
+                        </label>
+                        <label class="vf-check">
+                          <input
+                            type="checkbox"
+                            checked={vf.showCourtLines}
+                            onchange={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                showCourtLines: (
+                                  e.currentTarget as HTMLInputElement
+                                ).checked,
+                              })}
+                          />
+                          <span>Lapangan</span>
+                        </label>
+                      </div>
+
+                      <div class="vf-colors-row">
+                        <label class="vf-color-chip">
+                          <input
+                            type="color"
+                            value={vf.bgColor}
+                            oninput={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                bgColor: (e.currentTarget as HTMLInputElement)
+                                  .value,
+                              })}
+                          />
+                          <span>Latar</span>
+                        </label>
+                        <label class="vf-color-chip">
+                          <input
+                            type="color"
+                            value={vf.accentColor}
+                            oninput={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                accentColor: (
+                                  e.currentTarget as HTMLInputElement
+                                ).value,
+                              })}
+                          />
+                          <span>Teks</span>
+                        </label>
+                        <label class="vf-color-chip">
+                          <input
+                            type="color"
+                            value={vf.secondaryColor}
+                            oninput={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                secondaryColor: (
+                                  e.currentTarget as HTMLInputElement
+                                ).value,
+                              })}
+                          />
+                          <span>Aksen</span>
+                        </label>
+                        <label class="vf-color-chip">
+                          <input
+                            type="color"
+                            value={vf.footerBgColor}
+                            oninput={(e) =>
+                              projectStore.updateVerticalFrameConfig({
+                                footerBgColor: (
+                                  e.currentTarget as HTMLInputElement
+                                ).value,
+                              })}
+                          />
+                          <span>Footer</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+            {/if}
 
             <div class="res-row">
               <span class="res-title">Kualitas (CRF):</span>
@@ -4690,5 +5165,133 @@
     font-size: 11px;
     font-weight: 700;
     text-align: center;
+  }
+
+  .vf-editor-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+    background: #07101f;
+    border: 1px solid #1e3b68;
+    border-radius: 8px;
+  }
+
+  .vf-editor-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .vf-editor-body {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .vf-preview-canvas {
+    width: 118px;
+    aspect-ratio: 9 / 16;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    flex-shrink: 0;
+    background: #0b1528;
+  }
+
+  .vf-controls-col {
+    flex: 1;
+    min-width: 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .vf-presets,
+  .vf-logo-row,
+  .vf-checks-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .vf-mini-lbl {
+    font-size: 10px;
+    font-weight: 600;
+    color: #94a3b8;
+  }
+
+  .vf-two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .vf-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 10px;
+    font-weight: 600;
+    color: #94a3b8;
+  }
+
+  .vf-field input[type="text"] {
+    width: 100%;
+    padding: 4px 6px;
+    border-radius: 5px;
+    border: 1px solid #1e3b68;
+    background: #0b1730;
+    color: #f8fafc;
+    font-size: 11px;
+    outline: none;
+  }
+
+  .vf-field input[type="text"]:focus {
+    border-color: #38bdf8;
+  }
+
+  .vf-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+
+  .vf-check input[type="checkbox"] {
+    accent-color: #38bdf8;
+  }
+
+  .vf-colors-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .vf-color-chip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 5px;
+    border-radius: 5px;
+    border: 1px solid #1e3b68;
+    background: #0b1730;
+    font-size: 10px;
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+
+  .vf-color-chip input[type="color"] {
+    width: 18px;
+    height: 18px;
+    border: none;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
   }
 </style>

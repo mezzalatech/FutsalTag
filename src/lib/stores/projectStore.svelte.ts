@@ -16,6 +16,7 @@ import type {
   FreezeStop,
   SpeedSegment,
   WatermarkConfig,
+  VerticalFrameConfig,
   PresentationSlide,
   PresentationDeck,
   LibraryMatchSource,
@@ -29,6 +30,88 @@ import type {
   MergeProjectPreview,
 } from '$lib/types';
 import { sortPresentationSlides, type ClipSortMode } from '$lib/utils/clipSort';
+
+const VERTICAL_FRAME_STORAGE_KEY = 'futsaltag_vertical_frame_v1';
+
+export const DEFAULT_VERTICAL_FRAME_CONFIG: VerticalFrameConfig = {
+  mode: 'pro-card',
+  brandName: 'ARF FUTSALTAG',
+  showLogo: true,
+  customLogoDataUrl: null,
+  titleMode: 'auto',
+  manualTitle: 'INDIVIDUAL ATTACKING ACTION',
+  subtitleText: '',
+  videoFit: 'zoom',
+  cropFocus: 'auto-ai',
+  instagramHandle: '@arf.futsal',
+  tiktokHandle: '@arf.futsal',
+  showFooter: true,
+  showCorners: true,
+  showCourtLines: true,
+  bgColor: '#F8FAFC',
+  accentColor: '#0D1B3E',
+  secondaryColor: '#1D4ED8',
+  footerBgColor: '#0A1530',
+};
+
+function normalizeHex(val: unknown, fallback: string): string {
+  if (typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim())) {
+    return val.trim().toUpperCase();
+  }
+  return fallback;
+}
+
+function normalizeVerticalFrameConfig(
+  raw: unknown,
+  fallback: VerticalFrameConfig = DEFAULT_VERTICAL_FRAME_CONFIG
+): VerticalFrameConfig {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  const c = raw as Partial<VerticalFrameConfig>;
+  return {
+    mode: c.mode === 'blur' ? 'blur' : c.mode === 'pro-card' ? 'pro-card' : fallback.mode,
+    brandName: typeof c.brandName === 'string' ? c.brandName.slice(0, 36) : fallback.brandName,
+    showLogo: typeof c.showLogo === 'boolean' ? c.showLogo : fallback.showLogo,
+    customLogoDataUrl:
+      typeof c.customLogoDataUrl === 'string'
+        ? c.customLogoDataUrl
+        : c.customLogoDataUrl === null
+          ? null
+          : fallback.customLogoDataUrl,
+    titleMode: c.titleMode === 'manual' ? 'manual' : c.titleMode === 'auto' ? 'auto' : fallback.titleMode,
+    manualTitle: typeof c.manualTitle === 'string' ? c.manualTitle.slice(0, 80) : fallback.manualTitle,
+    subtitleText: typeof c.subtitleText === 'string' ? c.subtitleText.slice(0, 60) : fallback.subtitleText,
+    videoFit: c.videoFit === 'contain' ? 'contain' : c.videoFit === 'zoom' ? 'zoom' : fallback.videoFit,
+    cropFocus:
+      c.cropFocus === 'auto-ai' ||
+      c.cropFocus === 'left' ||
+      c.cropFocus === 'center' ||
+      c.cropFocus === 'right'
+        ? c.cropFocus
+        : fallback.cropFocus,
+    instagramHandle:
+      typeof c.instagramHandle === 'string' ? c.instagramHandle.slice(0, 40) : fallback.instagramHandle,
+    tiktokHandle:
+      typeof c.tiktokHandle === 'string' ? c.tiktokHandle.slice(0, 40) : fallback.tiktokHandle,
+    showFooter: typeof c.showFooter === 'boolean' ? c.showFooter : fallback.showFooter,
+    showCorners: typeof c.showCorners === 'boolean' ? c.showCorners : fallback.showCorners,
+    showCourtLines: typeof c.showCourtLines === 'boolean' ? c.showCourtLines : fallback.showCourtLines,
+    bgColor: normalizeHex(c.bgColor, fallback.bgColor),
+    accentColor: normalizeHex(c.accentColor, fallback.accentColor),
+    secondaryColor: normalizeHex(c.secondaryColor, fallback.secondaryColor),
+    footerBgColor: normalizeHex(c.footerBgColor, fallback.footerBgColor),
+  };
+}
+
+function loadInitialVerticalFrameConfig(): VerticalFrameConfig {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_VERTICAL_FRAME_CONFIG };
+  try {
+    const raw = localStorage.getItem(VERTICAL_FRAME_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_VERTICAL_FRAME_CONFIG };
+    return normalizeVerticalFrameConfig(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_VERTICAL_FRAME_CONFIG };
+  }
+}
 
 function loadInitialRecentProjects(): RecentProjectEntry[] {
   if (typeof localStorage === 'undefined') return [];
@@ -250,6 +333,25 @@ class ProjectStore {
     opacity: 0.78,
     scaleRatio: 0.09,
   });
+  verticalFrameConfig = $state<VerticalFrameConfig>(loadInitialVerticalFrameConfig());
+
+  updateVerticalFrameConfig(patch: Partial<VerticalFrameConfig>) {
+    this.verticalFrameConfig = normalizeVerticalFrameConfig(
+      { ...this.verticalFrameConfig, ...patch },
+      this.verticalFrameConfig
+    );
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(
+          VERTICAL_FRAME_STORAGE_KEY,
+          JSON.stringify(this.verticalFrameConfig)
+        );
+      } catch {
+        // Ignore quota errors (e.g. very large logo data URL)
+      }
+    }
+    this.markDirty();
+  }
   currentProjectFilePath = $state<string | null>(null);
   matchLibraryFolder = $state<string>(
     typeof localStorage !== 'undefined' ? localStorage.getItem('futsaltag_match_library_folder') || '' : ''
@@ -1995,6 +2097,7 @@ class ProjectStore {
       activeDeckId: this.activeDeckId,
       clubLogoDataUrl: this.clubLogoDataUrl,
       watermarkConfig: this.watermarkConfig,
+      verticalFrameConfig: this.verticalFrameConfig,
       secondaryAngles: this.secondaryAngles.map((a) => ({
         id: a.id,
         name: a.name,
@@ -2246,6 +2349,12 @@ class ProjectStore {
         };
       } else {
         this.watermarkConfig = { enabled: true, position: 'top-right', opacity: 0.78, scaleRatio: 0.09 };
+      }
+      if (data.verticalFrameConfig && typeof data.verticalFrameConfig === 'object') {
+        this.verticalFrameConfig = normalizeVerticalFrameConfig(
+          data.verticalFrameConfig,
+          this.verticalFrameConfig
+        );
       }
       this.secondaryAngles = Array.isArray(data.secondaryAngles)
         ? data.secondaryAngles.map((a: any, idx: number) => {

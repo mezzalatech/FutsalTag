@@ -2104,8 +2104,12 @@ pub fn export_whatsapp_clip_ffmpeg_sync(
         "128k".into(),
         "-movflags".into(),
         "+faststart".into(),
-        output_path.clone(),
     ]);
+    if !info.has_audio {
+        // Bound infinite anullsrc when duration_sec is None
+        args.push("-shortest".into());
+    }
+    args.push(output_path.clone());
 
     run_ffmpeg(&args)?;
     Ok(output_path)
@@ -2146,6 +2150,102 @@ pub async fn export_whatsapp_clip_ffmpeg(
     .map_err(|e| format!("Task ekspor WhatsApp gagal: {}", e))?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerticalFrameSpec {
+    pub frame_base64: String,
+    pub video_y: u32,
+    pub video_h: u32,
+    pub video_fit: String,
+    #[serde(default)]
+    pub focus_x: Option<f64>,
+    #[serde(default)]
+    pub focus_points: Option<Vec<[f64; 2]>>,
+}
+
+pub fn build_vertical_crop_x_expr(
+    focus_x: Option<f64>,
+    focus_points: Option<&[[f64; 2]]>,
+) -> String {
+    let mut pts: Vec<[f64; 2]> = focus_points
+        .unwrap_or(&[])
+        .iter()
+        .filter(|p| p[0].is_finite() && p[1].is_finite() && p[0] >= 0.0)
+        .map(|p| [p[0], p[1].clamp(0.0, 1.0)])
+        .collect();
+    pts.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+    let mut clean: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
+    for p in pts {
+        if let Some(last) = clean.last_mut() {
+            if (p[0] - last[0]).abs() < 0.02 {
+                last[1] = p[1];
+                continue;
+            }
+        }
+        clean.push(p);
+    }
+
+    if clean.len() >= 2 {
+        let mut expr = format!("{:.4}", clean[clean.len() - 1][1]);
+        for i in (0..clean.len() - 1).rev() {
+            let [t0, x0] = clean[i];
+            let [t1, x1] = clean[i + 1];
+            let dt = (t1 - t0).max(0.02);
+            let seg = format!(
+                "{:.4}+({:.4})*(t-{:.3})/{:.3}",
+                x0,
+                x1 - x0,
+                t0,
+                dt
+            );
+            expr = format!("if(lt(t\\,{:.3})\\,{}\\,{})", t1, seg, expr);
+        }
+        if clean[0][0] > 0.001 {
+            expr = format!("if(lt(t\\,{:.3})\\,{:.4}\\,{})", clean[0][0], clean[0][1], expr);
+        }
+        format!("clip(iw*({})-ow/2\\,0\\,iw-ow)", expr)
+    } else if clean.len() == 1 {
+        format!("clip(iw*{:.4}-ow/2\\,0\\,iw-ow)", clean[0][1])
+    } else {
+        let fx = focus_x.unwrap_or(0.5).clamp(0.0, 1.0);
+        format!("(iw-ow)*{:.4}", fx)
+    }
+}
+
+pub fn build_vertical_frame_filter_graph(
+    out_w: u32,
+    out_h: u32,
+    frame_idx: usize,
+    video_y: u32,
+    video_h: u32,
+    video_fit: &str,
+    focus_x: Option<f64>,
+    focus_points: Option<&[[f64; 2]]>,
+) -> String {
+    let vy = (video_y & !1).min(out_h.saturating_sub(2));
+    let vh = (video_h & !1).clamp(2, out_h.saturating_sub(vy));
+    if video_fit.eq_ignore_ascii_case("contain") {
+        format!(
+            "[{f}:v]scale={w}:{h},format=rgba[card];[0:v]split=2[vbg][vfg];[vbg]scale={w}:{vh}:force_original_aspect_ratio=increase,crop={w}:{vh},boxblur=20:5[vbgb];[vfg]scale={w}:{vh}:force_original_aspect_ratio=decrease[vfgs];[vbgb][vfgs]overlay=(W-w)/2:(H-h)/2,setsar=1[vid];[card][vid]overlay=0:{vy}:shortest=1,setsar=1,fps=30,format=yuv420p[vout]",
+            f = frame_idx,
+            w = out_w,
+            h = out_h,
+            vy = vy,
+            vh = vh
+        )
+    } else {
+        let x_expr = build_vertical_crop_x_expr(focus_x, focus_points);
+        format!(
+            "[{f}:v]scale={w}:{h},format=rgba[card];[0:v]scale={w}:{vh}:force_original_aspect_ratio=increase,crop={w}:{vh}:{x}:0,setsar=1[vid];[card][vid]overlay=0:{vy}:shortest=1,setsar=1,fps=30,format=yuv420p[vout]",
+            f = frame_idx,
+            w = out_w,
+            h = out_h,
+            vy = vy,
+            vh = vh,
+            x = x_expr
+        )
+    }
+}
+
 pub fn build_format_filter_graph(
     out_w: u32,
     out_h: u32,
@@ -2168,6 +2268,7 @@ pub fn build_format_filter_graph(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn export_formatted_clip_ffmpeg_sync(
     input_path: String,
     output_path: String,
@@ -2178,6 +2279,7 @@ pub fn export_formatted_clip_ffmpeg_sync(
     vertical_9x16: Option<bool>,
     remove_input: Option<bool>,
     watermark: Option<WatermarkSpec>,
+    vertical_frame: Option<VerticalFrameSpec>,
 ) -> Result<String, String> {
     if !Path::new(&input_path).exists() {
         return Err(format!("File video input tidak ditemukan: {}", input_path));
@@ -2200,38 +2302,87 @@ pub fn export_formatted_clip_ffmpeg_sync(
 
     let info = probe_video_info(&input_path)?;
     let (vcodec, _) = detect_video_encoder();
-    let (vf_opt, fc_opt) = build_format_filter_graph(out_w, out_h, is_vertical);
     let pw_opt = prepare_watermark(watermark.as_ref(), out_w)?;
-    let _wm_cleanup = TempCleanup(
-        pw_opt
-            .as_ref()
-            .map(|p| vec![p.png_path.clone()])
-            .unwrap_or_default(),
-    );
+    let mut temp_files = Vec::new();
+    if let Some(ref pw) = pw_opt {
+        temp_files.push(pw.png_path.clone());
+    }
+
+    let vframe_spec = if is_vertical {
+        match vertical_frame {
+            Some(ref vf) if !vf.frame_base64.trim().is_empty() => {
+                let p = decode_base64_to_temp(&vf.frame_base64, "futsaltag_vframe", "png")?;
+                temp_files.push(p.clone());
+                Some((p, vf))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let _tmp_cleanup = TempCleanup(temp_files);
 
     let mut args = vec!["-y".into()];
     if let Some(ss) = start_sec {
         args.extend(["-ss".into(), format!("{:.3}", ss.max(0.0))]);
     }
     args.extend(["-i".into(), input_path.clone()]);
-    if !info.has_audio {
+    let mut next_input_idx = 1usize;
+
+    let audio_in = if info.has_audio {
+        "0:a:0".to_string()
+    } else {
         args.extend([
             "-f".into(),
             "lavfi".into(),
             "-i".into(),
             "anullsrc=channel_layout=stereo:sample_rate=44100".into(),
         ]);
-    }
-    if let Some(ref pw) = pw_opt {
+        let idx = next_input_idx;
+        next_input_idx += 1;
+        format!("{}:a:0", idx)
+    };
+
+    let vframe_idx_opt = if let Some((ref vp, _)) = vframe_spec {
+        args.extend(["-loop".into(), "1".into(), "-i".into(), vp.to_string_lossy().to_string()]);
+        let idx = next_input_idx;
+        next_input_idx += 1;
+        Some(idx)
+    } else {
+        None
+    };
+
+    let wm_idx_opt = if let Some(ref pw) = pw_opt {
         args.extend(["-i".into(), pw.png_path.to_string_lossy().to_string()]);
-    }
+        let idx = next_input_idx;
+        Some(idx)
+    } else {
+        None
+    };
+
     if let Some(dur) = duration_sec {
         args.extend(["-t".into(), format!("{:.3}", dur.max(0.2))]);
     }
 
-    let audio_in = if info.has_audio { "0:a:0" } else { "1:a:0" };
-    if let Some(ref pw) = pw_opt {
-        let wm_idx = if info.has_audio { 1 } else { 2 };
+    let (vf_opt, fc_opt) = if let (Some(f_idx), Some((_, vf))) = (vframe_idx_opt, &vframe_spec) {
+        (
+            None,
+            Some(build_vertical_frame_filter_graph(
+                out_w,
+                out_h,
+                f_idx,
+                vf.video_y,
+                vf.video_h,
+                &vf.video_fit,
+                vf.focus_x,
+                vf.focus_points.as_deref(),
+            )),
+        )
+    } else {
+        build_format_filter_graph(out_w, out_h, is_vertical)
+    };
+
+    if let (Some(pw), Some(wm_idx)) = (&pw_opt, wm_idx_opt) {
         let base_fc = if let Some(fc) = fc_opt {
             fc.replace("[vout]", "[vbase]")
         } else {
@@ -2244,7 +2395,7 @@ pub fn export_formatted_clip_ffmpeg_sync(
             "-map".into(),
             "[vout]".into(),
             "-map".into(),
-            audio_in.into(),
+            audio_in,
         ]);
     } else if let Some(fc) = fc_opt {
         args.extend([
@@ -2253,7 +2404,7 @@ pub fn export_formatted_clip_ffmpeg_sync(
             "-map".into(),
             "[vout]".into(),
             "-map".into(),
-            audio_in.into(),
+            audio_in,
         ]);
     } else if let Some(vf) = vf_opt {
         args.extend([
@@ -2262,7 +2413,7 @@ pub fn export_formatted_clip_ffmpeg_sync(
             "-map".into(),
             "0:v:0".into(),
             "-map".into(),
-            audio_in.into(),
+            audio_in,
         ]);
     }
 
@@ -2306,8 +2457,12 @@ pub fn export_formatted_clip_ffmpeg_sync(
         "128k".into(),
         "-movflags".into(),
         "+faststart".into(),
-        output_path.clone(),
     ]);
+    if !info.has_audio {
+        // Bound infinite anullsrc when duration_sec is None
+        args.push("-shortest".into());
+    }
+    args.push(output_path.clone());
 
     run_ffmpeg(&args)?;
     if remove_input.unwrap_or(false) && input_path != output_path {
@@ -2327,6 +2482,7 @@ pub async fn export_formatted_clip_ffmpeg(
     vertical_9x16: Option<bool>,
     remove_input: Option<bool>,
     watermark: Option<WatermarkSpec>,
+    vertical_frame: Option<VerticalFrameSpec>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         export_formatted_clip_ffmpeg_sync(
@@ -2339,6 +2495,7 @@ pub async fn export_formatted_clip_ffmpeg(
             vertical_9x16,
             remove_input,
             watermark,
+            vertical_frame,
         )
     })
     .await
@@ -5186,6 +5343,140 @@ DirectShow audio devices
         assert!(frames.len() >= 4, "expected >=4 frames, got {}", frames.len());
         for (_, buf) in &frames {
             assert_eq!(buf.len(), 320 * 180 * 3);
+        }
+    }
+
+    #[test]
+    fn test_export_formatted_clip_with_vertical_frame_zoom_and_contain() {
+        assert_eq!(build_vertical_crop_x_expr(Some(0.0), None), "(iw-ow)*0.0000");
+        assert_eq!(build_vertical_crop_x_expr(Some(0.5), None), "(iw-ow)*0.5000");
+        assert_eq!(build_vertical_crop_x_expr(Some(1.0), None), "(iw-ow)*1.0000");
+        assert_eq!(
+            build_vertical_crop_x_expr(None, Some(&[[0.0, 0.25]])),
+            "clip(iw*0.2500-ow/2\\,0\\,iw-ow)"
+        );
+        let dyn_expr = build_vertical_crop_x_expr(None, Some(&[[0.0, 0.2], [0.5, 0.5], [1.0, 0.8]]));
+        assert!(dyn_expr.contains("if(lt(t\\,0.500)"));
+        assert!(dyn_expr.contains("if(lt(t\\,1.000)"));
+
+        let zoom_fc = build_vertical_frame_filter_graph(720, 1280, 1, 266, 706, "zoom", Some(0.0), None);
+        assert!(zoom_fc.contains("[1:v]scale=720:1280,format=rgba[card]"));
+        assert!(zoom_fc.contains("force_original_aspect_ratio=increase,crop=720:706:(iw-ow)*0.0000:0"));
+        assert!(zoom_fc.contains("[card][vid]overlay=0:266:shortest=1"));
+
+        let contain_fc = build_vertical_frame_filter_graph(720, 1280, 2, 267, 707, "contain", None, None);
+        assert!(contain_fc.contains("[2:v]scale=720:1280,format=rgba[card]"));
+        assert!(contain_fc.contains("boxblur=20:5[vbgb]"));
+        assert!(contain_fc.contains("force_original_aspect_ratio=decrease[vfgs]"));
+        assert!(contain_fc.contains("[card][vid]overlay=0:266:shortest=1"));
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let src_mp4 = std::env::temp_dir().join(format!("futsaltag_vf_src_{}.mp4", now));
+        let silent_mp4 = std::env::temp_dir().join(format!("futsaltag_vf_silent_{}.mp4", now));
+        let frame_png = std::env::temp_dir().join(format!("futsaltag_vf_card_{}.png", now));
+        let out_zoom = std::env::temp_dir().join(format!("futsaltag_vf_zoom_{}.mp4", now));
+        let out_left = std::env::temp_dir().join(format!("futsaltag_vf_left_{}.mp4", now));
+        let out_contain = std::env::temp_dir().join(format!("futsaltag_vf_contain_{}.mp4", now));
+        let out_silent = std::env::temp_dir().join(format!("futsaltag_vf_silent_out_{}.mp4", now));
+        let _cleanup = TempCleanup(vec![
+            src_mp4.clone(),
+            silent_mp4.clone(),
+            frame_png.clone(),
+            out_zoom.clone(),
+            out_left.clone(),
+            out_contain.clone(),
+            out_silent.clone(),
+        ]);
+
+        run_ffmpeg(&[
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=1280x720:rate=30:duration=1".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "sine=frequency=440:sample_rate=44100:duration=1".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            src_mp4.to_string_lossy().to_string(),
+        ])
+        .expect("vf src generation failed");
+
+        run_ffmpeg(&[
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "testsrc2=size=1280x720:rate=30:duration=1".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            silent_mp4.to_string_lossy().to_string(),
+        ])
+        .expect("vf silent src generation failed");
+
+        run_ffmpeg(&[
+            "-y".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "color=c=white:s=720x1280:d=1".into(),
+            "-frames:v".into(),
+            "1".into(),
+            frame_png.to_string_lossy().to_string(),
+        ])
+        .expect("vf card png generation failed");
+
+        let png_bytes = fs::read(&frame_png).expect("read card png failed");
+        let b64 = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png_bytes));
+
+        let cases = [
+            ("zoom-dyn", &src_mp4, &out_zoom, Some(1.0), "zoom", None, Some(vec![[0.0, 0.2], [0.5, 0.5], [1.0, 0.8]])),
+            ("zoom-left", &src_mp4, &out_left, Some(1.0), "zoom", Some(0.0), None),
+            ("contain", &src_mp4, &out_contain, Some(1.0), "contain", None, None),
+            ("silent-shortest", &silent_mp4, &out_silent, None, "zoom", Some(0.5), None),
+        ];
+        for (label, inp, out_p, dur_opt, fit, fx, fpts) in cases {
+            let res = export_formatted_clip_ffmpeg_sync(
+                inp.to_string_lossy().to_string(),
+                out_p.to_string_lossy().to_string(),
+                Some(0.0),
+                dur_opt,
+                Some(720),
+                Some(23),
+                Some(true),
+                Some(false),
+                None,
+                Some(VerticalFrameSpec {
+                    frame_base64: b64.clone(),
+                    video_y: 266,
+                    video_h: 706,
+                    video_fit: fit.to_string(),
+                    focus_x: fx,
+                    focus_points: fpts,
+                }),
+            )
+            .unwrap_or_else(|e| panic!("vertical frame {} export failed: {}", label, e));
+
+            let info = probe_video_info(&res).expect("probe vf output failed");
+            assert_eq!(info.width, 720, "{}", label);
+            assert_eq!(info.height, 1280, "{}", label);
+            assert!(info.has_audio, "{}", label);
+            assert!(info.duration >= 0.8 && info.duration <= 1.5, "{} duration out of bounds: {}", label, info.duration);
         }
     }
 }

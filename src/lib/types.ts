@@ -299,6 +299,32 @@ export interface WatermarkConfig {
   scaleRatio: number; // fraction of output width, e.g. 0.09
 }
 
+export type VerticalFrameMode = 'pro-card' | 'blur';
+export type VerticalTitleMode = 'auto' | 'manual';
+export type VerticalVideoFit = 'zoom' | 'contain';
+export type VerticalCropFocus = 'auto-ai' | 'left' | 'center' | 'right';
+
+export interface VerticalFrameConfig {
+  mode: VerticalFrameMode;
+  brandName: string;
+  showLogo: boolean;
+  customLogoDataUrl: string | null;
+  titleMode: VerticalTitleMode;
+  manualTitle: string;
+  subtitleText: string;
+  videoFit: VerticalVideoFit;
+  cropFocus: VerticalCropFocus;
+  instagramHandle: string;
+  tiktokHandle: string;
+  showFooter: boolean;
+  showCorners: boolean;
+  showCourtLines: boolean;
+  bgColor: string;
+  accentColor: string;
+  secondaryColor: string;
+  footerBgColor: string;
+}
+
 export interface VideoTagEvent {
   id: string;
   title: string;

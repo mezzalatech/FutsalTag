@@ -3397,6 +3397,66 @@ fn enriched_tool_path() -> String {
     parts.join(":")
 }
 
+fn run_command_output_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+
+    let out_handle = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_handle = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let stdout = out_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = err_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    status.map(|st| std::process::Output {
+        status: st,
+        stdout,
+        stderr,
+    })
+}
+
 fn resolve_yt_dlp(app: Option<&tauri::AppHandle>, custom_path: Option<&str>) -> Option<String> {
     use tauri::Manager;
     let bin_name = if cfg!(target_os = "windows") {
@@ -3442,10 +3502,9 @@ fn resolve_yt_dlp(app: Option<&tauri::AppHandle>, custom_path: Option<&str>) -> 
         }
     }
 
-    if silent_command(bin_name)
-        .env("PATH", enriched_tool_path())
-        .arg("--version")
-        .output()
+    let mut probe = silent_command(bin_name);
+    probe.env("PATH", enriched_tool_path()).arg("--version");
+    if run_command_output_with_timeout(probe, Duration::from_secs(3))
         .map(|o| o.status.success())
         .unwrap_or(false)
     {
@@ -3455,33 +3514,36 @@ fn resolve_yt_dlp(app: Option<&tauri::AppHandle>, custom_path: Option<&str>) -> 
 }
 
 #[tauri::command]
-pub fn check_online_tools_status(
+pub async fn check_online_tools_status(
     app: tauri::AppHandle,
     custom_yt_dlp_path: Option<String>,
-) -> OnlineToolsStatus {
-    let ffmpeg_bin = resolve_bin("ffmpeg");
-    let ffmpeg_available = silent_command(&ffmpeg_bin)
-        .arg("-version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+) -> Result<OnlineToolsStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ffmpeg_bin = resolve_bin("ffmpeg");
+        let mut ff_cmd = silent_command(&ffmpeg_bin);
+        ff_cmd.arg("-version");
+        let ffmpeg_available = run_command_output_with_timeout(ff_cmd, Duration::from_secs(3))
+            .map(|o| o.status.success())
+            .unwrap_or(false);
 
-    let yt_path = resolve_yt_dlp(Some(&app), custom_yt_dlp_path.as_deref());
-    let yt_ver = yt_path.as_ref().and_then(|p| {
-        silent_command(p)
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    });
+        let yt_path = resolve_yt_dlp(Some(&app), custom_yt_dlp_path.as_deref());
+        let yt_ver = yt_path.as_ref().and_then(|p| {
+            let mut yt_cmd = silent_command(p);
+            yt_cmd.env("PATH", enriched_tool_path()).arg("--version");
+            run_command_output_with_timeout(yt_cmd, Duration::from_secs(5))
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        });
 
-    OnlineToolsStatus {
-        yt_dlp_available: yt_path.is_some(),
-        yt_dlp_path: yt_path,
-        yt_dlp_version: yt_ver,
-        ffmpeg_available,
-    }
+        OnlineToolsStatus {
+            yt_dlp_available: yt_path.is_some(),
+            yt_dlp_path: yt_path,
+            yt_dlp_version: yt_ver,
+            ffmpeg_available,
+        }
+    })
+    .await
+    .map_err(|e| format!("Task pemeriksaan tool online gagal: {}", e))
 }
 
 #[tauri::command]
@@ -3553,14 +3615,13 @@ pub async fn download_online_video_ffmpeg(
 ) -> Result<String, String> {
     reset_ffmpeg_cancel_flag();
     let clean_url = validate_online_url(&url)?;
-    ensure_parent_dir(&output_path)?;
-
-    let yt_path = resolve_yt_dlp(Some(&app), custom_yt_dlp_path.as_deref());
     let direct_stream = is_direct_stream_url(&clean_url);
-    let ffmpeg_bin = resolve_bin("ffmpeg");
     let out_clone = output_path.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        ensure_parent_dir(&out_clone)?;
+        let yt_path = resolve_yt_dlp(Some(&app), custom_yt_dlp_path.as_deref());
+        let ffmpeg_bin = resolve_bin("ffmpeg");
         if direct_stream {
             let copy_args = vec![
                 "-y".into(),
@@ -3795,38 +3856,43 @@ pub fn parse_avfoundation_devices_output(output: &str) -> CaptureDeviceList {
 }
 
 #[tauri::command]
-pub fn list_capture_devices_ffmpeg() -> CaptureDeviceList {
-    let ffmpeg = resolve_bin("ffmpeg");
-    let args = if cfg!(target_os = "windows") {
-        vec!["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]
-    } else if cfg!(target_os = "macos") {
-        vec!["-hide_banner", "-list_devices", "true", "-f", "avfoundation", "-i", ""]
-    } else {
-        return CaptureDeviceList {
-            video_devices: vec![],
-            audio_devices: vec![],
+pub async fn list_capture_devices_ffmpeg() -> Result<CaptureDeviceList, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ffmpeg = resolve_bin("ffmpeg");
+        let args = if cfg!(target_os = "windows") {
+            vec!["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]
+        } else if cfg!(target_os = "macos") {
+            vec!["-hide_banner", "-list_devices", "true", "-f", "avfoundation", "-i", ""]
+        } else {
+            return CaptureDeviceList {
+                video_devices: vec![],
+                audio_devices: vec![],
+            };
         };
-    };
 
-    let out = silent_command(&ffmpeg).args(args).output();
-    match out {
-        Ok(o) => {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            if cfg!(target_os = "macos") {
-                parse_avfoundation_devices_output(&combined)
-            } else {
-                parse_dshow_devices_output(&combined)
+        let mut cmd = silent_command(&ffmpeg);
+        cmd.args(args);
+        match run_command_output_with_timeout(cmd, Duration::from_secs(5)) {
+            Some(o) => {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                if cfg!(target_os = "macos") {
+                    parse_avfoundation_devices_output(&combined)
+                } else {
+                    parse_dshow_devices_output(&combined)
+                }
             }
+            None => CaptureDeviceList {
+                video_devices: vec![],
+                audio_devices: vec![],
+            },
         }
-        Err(_) => CaptureDeviceList {
-            video_devices: vec![],
-            audio_devices: vec![],
-        },
-    }
+    })
+    .await
+    .map_err(|e| format!("Task pembacaan perangkat kamera gagal: {}", e))
 }
 
 #[tauri::command]
@@ -3968,7 +4034,7 @@ pub async fn finalize_capture_mp4_ffmpeg(
 }
 
 #[tauri::command]
-pub fn start_dshow_capture_ffmpeg(
+pub async fn start_dshow_capture_ffmpeg(
     video_device: String,
     audio_device: Option<String>,
     output_path: String,
@@ -3976,99 +4042,110 @@ pub fn start_dshow_capture_ffmpeg(
     width: Option<u32>,
     height: Option<u32>,
 ) -> Result<String, String> {
-    if !cfg!(target_os = "windows") && !cfg!(target_os = "macos") {
-        return Err("Mode FFmpeg Capture saat ini tersedia di Windows dan macOS.".to_string());
-    }
-    let clean_v = video_device.trim();
-    if clean_v.is_empty() {
-        return Err("Nama perangkat video tidak boleh kosong.".to_string());
-    }
-    ensure_parent_dir(&output_path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !cfg!(target_os = "windows") && !cfg!(target_os = "macos") {
+            return Err("Mode FFmpeg Capture saat ini tersedia di Windows dan macOS.".to_string());
+        }
+        let clean_v = video_device.trim();
+        if clean_v.is_empty() {
+            return Err("Nama perangkat video tidak boleh kosong.".to_string());
+        }
+        ensure_parent_dir(&output_path)?;
 
-    let lock = DSHOW_CAPTURE_PROC.get_or_init(|| Mutex::new(None));
-    let mut guard = lock
-        .lock()
-        .map_err(|_| "Gagal mengunci status proses capture FFmpeg.".to_string())?;
-    if guard.is_some() {
-        return Err("Rekaman FFmpeg Capture masih berjalan. Hentikan dulu sebelum memulai baru.".to_string());
-    }
+        let lock = DSHOW_CAPTURE_PROC.get_or_init(|| Mutex::new(None));
+        let mut guard = lock
+            .lock()
+            .map_err(|_| "Gagal mengunci status proses capture FFmpeg.".to_string())?;
+        if guard.is_some() {
+            return Err("Rekaman FFmpeg Capture masih berjalan. Hentikan dulu sebelum memulai baru.".to_string());
+        }
 
-    let (format_name, input_spec, use_audio) = if cfg!(target_os = "macos") {
-        let extract_idx = |raw: &str| -> String {
-            let trimmed = raw.trim();
-            if let Some((prefix, _)) = trimmed.split_once(':') {
-                let p = prefix.trim();
-                if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
-                    return p.to_string();
+        let (format_name, input_spec, use_audio) = if cfg!(target_os = "macos") {
+            let extract_idx = |raw: &str| -> String {
+                let trimmed = raw.trim();
+                if let Some((prefix, _)) = trimmed.split_once(':') {
+                    let p = prefix.trim();
+                    if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+                        return p.to_string();
+                    }
                 }
+                trimmed.to_string()
+            };
+            let v_idx = extract_idx(clean_v);
+            match audio_device {
+                Some(ref a) if !a.trim().is_empty() => {
+                    ("avfoundation", format!("{}:{}", v_idx, extract_idx(a)), true)
+                }
+                _ => ("avfoundation", format!("{}:none", v_idx), false),
             }
-            trimmed.to_string()
+        } else {
+            match audio_device {
+                Some(ref a) if !a.trim().is_empty() => {
+                    ("dshow", format!("video={}:audio={}", clean_v, a.trim()), true)
+                }
+                _ => ("dshow", format!("video={}", clean_v), false),
+            }
         };
-        let v_idx = extract_idx(clean_v);
-        match audio_device {
-            Some(ref a) if !a.trim().is_empty() => {
-                ("avfoundation", format!("{}:{}", v_idx, extract_idx(a)), true)
-            }
-            _ => ("avfoundation", format!("{}:none", v_idx), false),
+
+        let fr = fps.unwrap_or(30).clamp(15, 60);
+        let w = width.unwrap_or(1280).clamp(640, 3840);
+        let h = height.unwrap_or(720).clamp(360, 2160);
+        let (vcodec, _) = detect_video_encoder();
+        let ffmpeg = resolve_bin("ffmpeg");
+
+        let mut args = vec![
+            "-y".into(),
+            "-nostats".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-f".into(),
+            format_name.into(),
+        ];
+        if format_name == "dshow" {
+            args.extend(["-rtbufsize".into(), "256M".into()]);
         }
-    } else {
-        match audio_device {
-            Some(ref a) if !a.trim().is_empty() => {
-                ("dshow", format!("video={}:audio={}", clean_v, a.trim()), true)
-            }
-            _ => ("dshow", format!("video={}", clean_v), false),
+        args.extend([
+            "-framerate".into(),
+            fr.to_string(),
+            "-video_size".into(),
+            format!("{}x{}", w, h),
+            "-i".into(),
+            input_spec,
+            "-c:v".into(),
+            vcodec.into(),
+        ]);
+        if vcodec == "h264_nvenc" {
+            args.extend(["-preset".into(), "p4".into(), "-cq".into(), "22".into()]);
+        } else if vcodec == "h264_videotoolbox" {
+            args.extend(["-b:v".into(), "4500k".into(), "-allow_sw".into(), "1".into()]);
+        } else {
+            args.extend(["-preset".into(), "veryfast".into(), "-crf".into(), "22".into()]);
         }
-    };
+        args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+        if use_audio {
+            args.extend(["-c:a".into(), "aac".into(), "-ar".into(), "44100".into()]);
+        } else {
+            args.push("-an".into());
+        }
+        args.extend([
+            "-movflags".into(),
+            "+frag_keyframe+empty_moov".into(),
+            output_path.clone(),
+        ]);
 
-    let fr = fps.unwrap_or(30).clamp(15, 60);
-    let w = width.unwrap_or(1280).clamp(640, 3840);
-    let h = height.unwrap_or(720).clamp(360, 2160);
-    let (vcodec, _) = detect_video_encoder();
-    let ffmpeg = resolve_bin("ffmpeg");
+        let child = silent_command(&ffmpeg)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Gagal memulai FFmpeg DirectShow: {}", e))?;
 
-    let mut args = vec!["-y".into(), "-f".into(), format_name.into()];
-    if format_name == "dshow" {
-        args.extend(["-rtbufsize".into(), "256M".into()]);
-    }
-    args.extend([
-        "-framerate".into(),
-        fr.to_string(),
-        "-video_size".into(),
-        format!("{}x{}", w, h),
-        "-i".into(),
-        input_spec,
-        "-c:v".into(),
-        vcodec.into(),
-    ]);
-    if vcodec == "h264_nvenc" {
-        args.extend(["-preset".into(), "p4".into(), "-cq".into(), "22".into()]);
-    } else if vcodec == "h264_videotoolbox" {
-        args.extend(["-b:v".into(), "4500k".into(), "-allow_sw".into(), "1".into()]);
-    } else {
-        args.extend(["-preset".into(), "veryfast".into(), "-crf".into(), "22".into()]);
-    }
-    args.extend(["-pix_fmt".into(), "yuv420p".into()]);
-    if use_audio {
-        args.extend(["-c:a".into(), "aac".into(), "-ar".into(), "44100".into()]);
-    } else {
-        args.push("-an".into());
-    }
-    args.extend([
-        "-movflags".into(),
-        "+frag_keyframe+empty_moov".into(),
-        output_path.clone(),
-    ]);
-
-    let child = silent_command(&ffmpeg)
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Gagal memulai FFmpeg DirectShow: {}", e))?;
-
-    *guard = Some(child);
-    Ok(output_path)
+        *guard = Some(child);
+        Ok(output_path)
+    })
+    .await
+    .map_err(|e| format!("Task mulai capture FFmpeg terhenti: {}", e))?
 }
 
 #[tauri::command]
@@ -5493,5 +5570,32 @@ DirectShow audio devices
             assert!(info.has_audio, "{}", label);
             assert!(info.duration >= 0.8 && info.duration <= 1.5, "{} duration out of bounds: {}", label, info.duration);
         }
+    }
+
+    #[test]
+    fn test_run_command_output_with_timeout_fast_and_slow() {
+        let ffmpeg = resolve_bin("ffmpeg");
+        let mut fast = silent_command(&ffmpeg);
+        fast.arg("-version");
+        let fast_out = run_command_output_with_timeout(fast, Duration::from_secs(3))
+            .expect("fast ffmpeg -version should succeed within 3s");
+        assert!(fast_out.status.success());
+
+        #[cfg(unix)]
+        let slow = {
+            let mut c = silent_command("sleep");
+            c.arg("5");
+            c
+        };
+        #[cfg(windows)]
+        let slow = {
+            let mut c = silent_command("ping");
+            c.args(["-n", "6", "127.0.0.1"]);
+            c
+        };
+        let t0 = Instant::now();
+        let slow_out = run_command_output_with_timeout(slow, Duration::from_millis(150));
+        assert!(slow_out.is_none(), "slow command should time out");
+        assert!(t0.elapsed() < Duration::from_millis(1500), "timeout took too long: {:?}", t0.elapsed());
     }
 }

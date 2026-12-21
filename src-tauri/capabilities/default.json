@@ -5,6 +5,7 @@
   "windows": ["main", "projector"],
   "permissions": [
     "core:default",
+    "core:window:allow-close",
     "core:window:allow-destroy",
     "opener:default",
     "dialog:default",

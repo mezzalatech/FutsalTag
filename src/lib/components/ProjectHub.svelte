@@ -31,14 +31,25 @@
     Download,
     XCircle,
     Camera,
+    Info,
+    ExternalLink,
   } from "lucide-svelte";
 
   interface Props {
+    appVersion?: string;
     onOpenTeamDatabase?: () => void;
     onOpenSeasonAnalytics?: () => void;
+    onOpenAbout?: () => void;
+    onOpenArfLabs?: () => void;
   }
 
-  let { onOpenTeamDatabase, onOpenSeasonAnalytics }: Props = $props();
+  let {
+    appVersion = "0.3.9",
+    onOpenTeamDatabase,
+    onOpenSeasonAnalytics,
+    onOpenAbout,
+    onOpenArfLabs,
+  }: Props = $props();
 
   let homeTeam = $state("Tim Kami (Futsal Pro)");
   let awayTeam = $state("Tim Lawan");
@@ -361,7 +372,7 @@
     try {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const picked = await open({
-        title: "Pilih Binary yt-dlp (.exe)",
+        title: "Pilih Binary yt-dlp",
         multiple: false,
       });
       if (picked && typeof picked === "string") {
@@ -632,6 +643,19 @@
     }
   }
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (
+      showOnlineUrlModal &&
+      e.key === "Escape" &&
+      !isDownloadingOnline &&
+      !isInstallingYtDlp
+    ) {
+      showOnlineUrlModal = false;
+    }
+  }}
+/>
 
 <div class="project-hub-container">
   <!-- WELCOME HERO -->
@@ -1173,6 +1197,31 @@
         </div>
       </div>
     </div>
+
+    <div class="hub-footer-bar">
+      <button
+        type="button"
+        class="hub-ver-btn"
+        onclick={() => onOpenAbout?.()}
+        title="Tentang Aplikasi & Cek Versi"
+      >
+        <Info size={12} />
+        <span>ARF FutsalTag</span>
+        <span class="hub-ver-pill">v{appVersion}</span>
+      </button>
+      <div class="hub-powered">
+        <span>Powered by</span>
+        <button
+          type="button"
+          class="hub-arflabs-link"
+          onclick={() => onOpenArfLabs?.()}
+          title="Buka https://www.arflabs.com"
+        >
+          <span>ARF Labs</span>
+          <ExternalLink size={11} />
+        </button>
+      </div>
+    </div>
   </div>
 
   {#if showOnlineUrlModal}
@@ -1199,6 +1248,7 @@
             disabled={isDownloadingOnline || isInstallingYtDlp}
             onclick={() => (showOnlineUrlModal = false)}
             title="Tutup"
+            aria-label="Tutup"
           >
             <XCircle size={16} />
           </button>
@@ -1298,6 +1348,14 @@
               <span>{isDownloadingOnline ? "Mengunduh ke MP4..." : "Unduh MP4 Lokal (Penuh)"}</span>
             </button>
           {/if}
+          <button
+            type="button"
+            class="om-btn ghost"
+            disabled={isDownloadingOnline || isInstallingYtDlp}
+            onclick={() => (showOnlineUrlModal = false)}
+          >
+            <span>Tutup</span>
+          </button>
         </div>
       </div>
     </div>
@@ -2239,15 +2297,28 @@
   }
 
   .om-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
     background: transparent;
     border: none;
     color: #94a3b8;
     cursor: pointer;
-    padding: 2px;
+    padding: 0;
+    transition: background 0.15s ease, color 0.15s ease;
   }
 
-  .om-close:hover {
+  .om-close:hover:not(:disabled) {
     color: #f8fafc;
+    background: rgba(148, 163, 184, 0.16);
+  }
+
+  .om-close:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .om-desc {
@@ -2386,8 +2457,89 @@
     color: #6ee7b7;
   }
 
+  .om-btn.ghost {
+    flex: 0 0 auto;
+    background: transparent;
+    border-color: #284574;
+    color: #cbd5e1;
+  }
+
+  .om-btn.ghost:hover:not(:disabled) {
+    border-color: #38bdf8;
+    color: #f8fafc;
+  }
+
   .om-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  .hub-footer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 2px 0;
+    font-size: 11px;
+    color: #94a3b8;
+    flex-wrap: wrap;
+  }
+
+  .hub-ver-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(15, 23, 42, 0.45);
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .hub-ver-btn:hover {
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+
+  .hub-ver-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+  }
+
+  .hub-powered {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: #94a3b8;
+  }
+
+  .hub-arflabs-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: #38bdf8;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .hub-arflabs-link:hover {
+    background: rgba(56, 189, 248, 0.14);
+    color: #7dd3fc;
+    text-decoration: underline;
   }
 </style>

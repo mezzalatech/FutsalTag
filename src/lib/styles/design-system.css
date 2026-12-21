@@ -90,6 +90,10 @@ select {
   cursor: pointer;
 }
 
+button svg {
+  pointer-events: none;
+}
+
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,

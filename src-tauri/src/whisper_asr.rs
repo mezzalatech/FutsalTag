@@ -356,133 +356,145 @@ fn convert_audio_to_16k_wav(input_audio: &Path, wav_out: &Path) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn check_whisper_status(app: tauri::AppHandle) -> WhisperModelStatus {
-    let cli = resolve_whisper_cli_path(Some(&app));
-    let model = resolve_whisper_model_path(Some(&app));
-    match (cli, model) {
-        (Some(c), Some(m)) => {
-            let model_name = m
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("ggml-base");
-            WhisperModelStatus {
-                available: true,
-                cli_path: Some(c.to_string_lossy().to_string()),
-                model_path: Some(m.to_string_lossy().to_string()),
-                engine: format!("Whisper Offline ({})", model_name),
+pub async fn check_whisper_status(app: tauri::AppHandle) -> Result<WhisperModelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cli = resolve_whisper_cli_path(Some(&app));
+        let model = resolve_whisper_model_path(Some(&app));
+        match (cli, model) {
+            (Some(c), Some(m)) => {
+                let model_name = m
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("ggml-base");
+                WhisperModelStatus {
+                    available: true,
+                    cli_path: Some(c.to_string_lossy().to_string()),
+                    model_path: Some(m.to_string_lossy().to_string()),
+                    engine: format!("Whisper Offline ({})", model_name),
+                }
             }
+            (c, m) => WhisperModelStatus {
+                available: false,
+                cli_path: c.map(|p| p.to_string_lossy().to_string()),
+                model_path: m.map(|p| p.to_string_lossy().to_string()),
+                engine: "Whisper Offline (biner/model belum ditemukan)".to_string(),
+            },
         }
-        (c, m) => WhisperModelStatus {
-            available: false,
-            cli_path: c.map(|p| p.to_string_lossy().to_string()),
-            model_path: m.map(|p| p.to_string_lossy().to_string()),
-            engine: "Whisper Offline (biner/model belum ditemukan)".to_string(),
-        },
-    }
+    })
+    .await
+    .map_err(|e| format!("Task cek status Whisper gagal: {}", e))
 }
 
 #[tauri::command]
-pub fn transcribe_voiceover_base64_whisper(
+pub async fn transcribe_voiceover_base64_whisper(
     app: tauri::AppHandle,
     audio_base64: String,
     language: Option<String>,
 ) -> Result<WhisperTranscriptResult, String> {
-    let cli_path = resolve_whisper_cli_path(Some(&app))
-        .ok_or_else(|| "Biner whisper-cli tidak ditemukan di bundle aplikasi.".to_string())?;
-    let model_path = resolve_whisper_model_path(Some(&app))
-        .ok_or_else(|| "Model Whisper ggml-base tidak ditemukan di resources/models.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cli_path = resolve_whisper_cli_path(Some(&app))
+            .ok_or_else(|| "Biner whisper-cli tidak ditemukan di bundle aplikasi.".to_string())?;
+        let model_path = resolve_whisper_model_path(Some(&app))
+            .ok_or_else(|| "Model Whisper ggml-base tidak ditemukan di resources/models.".to_string())?;
 
-    let clean_b64 = if let Some(idx) = audio_base64.find("base64,") {
-        &audio_base64[idx + 7..]
-    } else {
-        audio_base64.as_str()
-    };
-    let bytes = BASE64_STANDARD
-        .decode(clean_b64.trim())
-        .map_err(|e| format!("Gagal decode audio voiceover base64: {}", e))?;
+        let clean_b64 = if let Some(idx) = audio_base64.find("base64,") {
+            &audio_base64[idx + 7..]
+        } else {
+            audio_base64.as_str()
+        };
+        let bytes = BASE64_STANDARD
+            .decode(clean_b64.trim())
+            .map_err(|e| format!("Gagal decode audio voiceover base64: {}", e))?;
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temp_dir = std::env::temp_dir();
-    let in_audio = temp_dir.join(format!("futsaltag_vo_{}_{}.webm", std::process::id(), nonce));
-    let wav_path = temp_dir.join(format!("futsaltag_vo_{}_{}.wav", std::process::id(), nonce));
-    let _guard = FileCleanupGuard(vec![in_audio.clone(), wav_path.clone()]);
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_dir = std::env::temp_dir();
+        let in_audio = temp_dir.join(format!("futsaltag_vo_{}_{}.webm", std::process::id(), nonce));
+        let wav_path = temp_dir.join(format!("futsaltag_vo_{}_{}.wav", std::process::id(), nonce));
+        let _guard = FileCleanupGuard(vec![in_audio.clone(), wav_path.clone()]);
 
-    fs::write(&in_audio, bytes)
-        .map_err(|e| format!("Gagal menulis file sementara audio voiceover: {}", e))?;
-    convert_audio_to_16k_wav(&in_audio, &wav_path)?;
+        fs::write(&in_audio, bytes)
+            .map_err(|e| format!("Gagal menulis file sementara audio voiceover: {}", e))?;
+        convert_audio_to_16k_wav(&in_audio, &wav_path)?;
 
-    let lang = language.unwrap_or_else(|| "id".to_string());
-    transcribe_wav_file(&cli_path, &model_path, &wav_path, &lang)
+        let lang = language.unwrap_or_else(|| "id".to_string());
+        transcribe_wav_file(&cli_path, &model_path, &wav_path, &lang)
+    })
+    .await
+    .map_err(|e| format!("Task transkripsi voiceover gagal: {}", e))?
 }
 
 #[tauri::command]
-pub fn transcribe_video_clip_whisper(
+pub async fn transcribe_video_clip_whisper(
     app: tauri::AppHandle,
     input_path: String,
     start_sec: f64,
     end_sec: f64,
     language: Option<String>,
 ) -> Result<WhisperTranscriptResult, String> {
-    if !Path::new(&input_path).exists() {
-        return Err(format!("File video tidak ditemukan: {}", input_path));
-    }
-    let cli_path = resolve_whisper_cli_path(Some(&app))
-        .ok_or_else(|| "Biner whisper-cli tidak ditemukan di bundle aplikasi.".to_string())?;
-    let model_path = resolve_whisper_model_path(Some(&app))
-        .ok_or_else(|| "Model Whisper ggml-base tidak ditemukan di resources/models.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !Path::new(&input_path).exists() {
+            return Err(format!("File video tidak ditemukan: {}", input_path));
+        }
+        let cli_path = resolve_whisper_cli_path(Some(&app))
+            .ok_or_else(|| "Biner whisper-cli tidak ditemukan di bundle aplikasi.".to_string())?;
+        let model_path = resolve_whisper_model_path(Some(&app))
+            .ok_or_else(|| "Model Whisper ggml-base tidak ditemukan di resources/models.".to_string())?;
 
-    let dur = (end_sec - start_sec).max(0.4);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let wav_path = std::env::temp_dir().join(format!(
-        "futsaltag_clip_vo_{}_{}.wav",
-        std::process::id(),
-        nonce
-    ));
-    let _guard = FileCleanupGuard(vec![wav_path.clone()]);
+        let dur = (end_sec - start_sec).max(0.4);
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let wav_path = std::env::temp_dir().join(format!(
+            "futsaltag_clip_vo_{}_{}.wav",
+            std::process::id(),
+            nonce
+        ));
+        let _guard = FileCleanupGuard(vec![wav_path.clone()]);
 
-    let ffmpeg_bin = ffmpeg::resolve_bin("ffmpeg");
-    let mut cmd = Command::new(&ffmpeg_bin);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let out = cmd
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            &format!("{:.3}", start_sec.max(0.0)),
-            "-i",
-            &input_path,
-            "-t",
-            &format!("{:.3}", dur),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            &wav_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| format!("Gagal mengekstrak audio klip dengan FFmpeg: {}", e))?;
+        let ffmpeg_bin = ffmpeg::resolve_bin("ffmpeg");
+        let mut cmd = Command::new(&ffmpeg_bin);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-ss",
+                &format!("{:.3}", start_sec.max(0.0)),
+                "-i",
+                &input_path,
+                "-t",
+                &format!("{:.3}", dur),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                &wav_path.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| format!("Gagal mengekstrak audio klip dengan FFmpeg: {}", e))?;
 
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("Ekstraksi audio klip untuk Whisper gagal: {}", err.trim()));
-    }
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("Ekstraksi audio klip untuk Whisper gagal: {}", err.trim()));
+        }
 
-    let lang = language.unwrap_or_else(|| "id".to_string());
-    transcribe_wav_file(&cli_path, &model_path, &wav_path, &lang)
+        let lang = language.unwrap_or_else(|| "id".to_string());
+        transcribe_wav_file(&cli_path, &model_path, &wav_path, &lang)
+    })
+    .await
+    .map_err(|e| format!("Task transkripsi klip video gagal: {}", e))?
 }
 
 #[cfg(test)]

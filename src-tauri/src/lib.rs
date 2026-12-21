@@ -228,7 +228,7 @@ fn scan_match_dir(dir: &Path) -> Result<Vec<ScannedMatchFile>, String> {
 }
 
 #[tauri::command]
-fn scan_match_library_folder(
+async fn scan_match_library_folder(
     app: tauri::AppHandle,
     folder_path: Option<String>,
 ) -> Result<ScanMatchFolderResult, String> {
@@ -241,11 +241,15 @@ fn scan_match_library_folder(
             .or_else(|_| app.path().app_data_dir().map(|d| d.join("match_library")))
             .map_err(|e| format!("Gagal menentukan folder pustaka default: {}", e))?,
     };
-    let files = scan_match_dir(&dir)?;
-    Ok(ScanMatchFolderResult {
-        folder_path: dir.to_string_lossy().to_string(),
-        files,
+    tauri::async_runtime::spawn_blocking(move || {
+        let files = scan_match_dir(&dir)?;
+        Ok(ScanMatchFolderResult {
+            folder_path: dir.to_string_lossy().to_string(),
+            files,
+        })
     })
+    .await
+    .map_err(|e| format!("Task pemindaian pustaka pertandingan terhenti: {}", e))?
 }
 
 #[tauri::command]
@@ -270,12 +274,11 @@ fn delete_project_file(file_path: String) -> Result<(), String> {
     fs::remove_file(path).map_err(|e| format!("Gagal menghapus file proyek: {}", e))
 }
 
-#[tauri::command]
-fn scan_folder_for_relink(
-    folder_path: String,
+fn scan_folder_for_relink_sync(
+    folder_path: &str,
     target_filenames: Vec<String>,
 ) -> Result<std::collections::HashMap<String, String>, String> {
-    let dir = Path::new(&folder_path);
+    let dir = Path::new(folder_path);
     if !dir.is_dir() {
         return Err(format!("Folder '{}' tidak ditemukan.", folder_path));
     }
@@ -321,6 +324,18 @@ fn scan_folder_for_relink(
         }
     }
     Ok(found_matches)
+}
+
+#[tauri::command]
+async fn scan_folder_for_relink(
+    folder_path: String,
+    target_filenames: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_folder_for_relink_sync(&folder_path, target_filenames)
+    })
+    .await
+    .map_err(|e| format!("Task pemindaian relink terhenti: {}", e))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -430,7 +445,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_project_file, scan_folder_for_relink, scan_match_dir};
+    use super::{delete_project_file, scan_folder_for_relink_sync, scan_match_dir};
     use std::fs;
 
     #[test]
@@ -502,7 +517,7 @@ mod tests {
             "missing_video.mp4".to_string(),
         ];
 
-        let res = scan_folder_for_relink(dir.to_string_lossy().to_string(), targets).unwrap();
+        let res = scan_folder_for_relink_sync(&dir.to_string_lossy(), targets).unwrap();
         assert_eq!(res.len(), 2);
         assert!(res.contains_key("match_babak_1.mp4"));
         assert!(res.contains_key("cam_behind_goal.mp4"));

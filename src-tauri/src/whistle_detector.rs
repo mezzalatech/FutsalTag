@@ -217,60 +217,64 @@ pub fn detect_whistles_pcm_16k(
 }
 
 #[tauri::command]
-pub fn detect_match_whistles_ffmpeg(
+pub async fn detect_match_whistles_ffmpeg(
     input_path: String,
     sensitivity: Option<f64>,
 ) -> Result<Vec<WhistleCandidateDto>, String> {
-    if !Path::new(&input_path).exists() {
-        return Err(format!("File video tidak ditemukan: {}", input_path));
-    }
-
-    let ffmpeg_bin = ffmpeg::resolve_bin("ffmpeg");
-    let mut cmd = Command::new(&ffmpeg_bin);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-
-    let out = cmd
-        .args([
-            "-v",
-            "error",
-            "-i",
-            &input_path,
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-f",
-            "f32le",
-            "-",
-        ])
-        .output()
-        .map_err(|e| format!("Gagal menjalankan FFmpeg untuk audio peluit: {}", e))?;
-
-    if !out.status.success() {
-        let err_txt = String::from_utf8_lossy(&out.stderr);
-        if out.stdout.is_empty() {
-            return Err(format!("Audio tidak tersedia atau gagal diekstrak: {}", err_txt));
+    tauri::async_runtime::spawn_blocking(move || {
+        if !Path::new(&input_path).exists() {
+            return Err(format!("File video tidak ditemukan: {}", input_path));
         }
-    }
 
-    let mut samples = Vec::with_capacity(out.stdout.len() / 4);
-    for chunk in out.stdout.chunks_exact(4) {
-        let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        if val.is_finite() {
-            samples.push(val);
+        let ffmpeg_bin = ffmpeg::resolve_bin("ffmpeg");
+        let mut cmd = Command::new(&ffmpeg_bin);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
         }
-    }
 
-    Ok(detect_whistles_pcm_16k(
-        &samples,
-        16000,
-        sensitivity.unwrap_or(0.65),
-    ))
+        let out = cmd
+            .args([
+                "-v",
+                "error",
+                "-i",
+                &input_path,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "f32le",
+                "-",
+            ])
+            .output()
+            .map_err(|e| format!("Gagal menjalankan FFmpeg untuk audio peluit: {}", e))?;
+
+        if !out.status.success() {
+            let err_txt = String::from_utf8_lossy(&out.stderr);
+            if out.stdout.is_empty() {
+                return Err(format!("Audio tidak tersedia atau gagal diekstrak: {}", err_txt));
+            }
+        }
+
+        let mut samples = Vec::with_capacity(out.stdout.len() / 4);
+        for chunk in out.stdout.chunks_exact(4) {
+            let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if val.is_finite() {
+                samples.push(val);
+            }
+        }
+
+        Ok(detect_whistles_pcm_16k(
+            &samples,
+            16000,
+            sensitivity.unwrap_or(0.65),
+        ))
+    })
+    .await
+    .map_err(|e| format!("Task deteksi peluit terhenti: {}", e))?
 }
 
 #[cfg(test)]

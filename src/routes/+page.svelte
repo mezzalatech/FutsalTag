@@ -34,7 +34,10 @@
     Moon,
     Contrast,
     Crown,
+    Info,
+    ExternalLink,
   } from "lucide-svelte";
+  import pkg from "../../package.json";
   import {
     checkForAppUpdate,
     installUpdateAndRelaunch,
@@ -134,9 +137,25 @@
   let isInstallingUpdate = $state(false);
   let updateProgress = $state(0);
   let updateError = $state<string | null>(null);
+  let appVersion = $state<string>(pkg.version || "0.3.9");
+  let isAboutOpen = $state(false);
   const isProjectorWindow =
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).get("screen") === "presenter";
+
+  async function openArfLabs() {
+    const url = "https://www.arflabs.com";
+    try {
+      if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+        const { openUrl } = await import("@tauri-apps/plugin-opener");
+        await openUrl(url);
+        return;
+      }
+    } catch {}
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
 
   function showSaveToast(msg: string, tone: "ok" | "err" = "ok") {
     saveToastTone = tone;
@@ -196,6 +215,14 @@
 
   onMount(() => {
     if (isProjectorWindow) return;
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      import("@tauri-apps/api/app")
+        .then(({ getVersion }) => getVersion())
+        .then((v) => {
+          if (v) appVersion = v;
+        })
+        .catch(() => {});
+    }
     projectStore.checkAutoSaveRecovery();
     const updateTimer = setTimeout(() => {
       checkForAppUpdate()
@@ -217,6 +244,9 @@
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
         e.preventDefault();
         handleNewProject();
+      } else if (e.key === "Escape") {
+        if (isAboutOpen) isAboutOpen = false;
+        if (isEditMetaOpen) isEditMetaOpen = false;
       }
     };
     const onWindowClick = () => {
@@ -758,6 +788,18 @@
         <RefreshCw size={13} />
         <span>{isCheckingUpdate ? "Memeriksa Update..." : "Cek Update Aplikasi"}</span>
       </button>
+      <button
+        type="button"
+        class="pd-item"
+        onclick={() => {
+          isProjectMenuOpen = false;
+          isAboutOpen = true;
+        }}
+      >
+        <Info size={13} />
+        <span>Tentang Aplikasi</span>
+        <kbd>v{appVersion}</kbd>
+      </button>
 
       {#if projectStore.lastAutoSaveAt}
         <div class="pd-autosave-note">Auto-save terakhir: {projectStore.lastAutoSaveAt}</div>
@@ -813,8 +855,11 @@
   <main class="app-workspace">
     {#if projectStore.stage === "hub"}
       <ProjectHub
+        {appVersion}
         onOpenTeamDatabase={() => (isTeamDbOpen = true)}
         onOpenSeasonAnalytics={() => (isSeasonAnalyticsOpen = true)}
+        onOpenAbout={() => (isAboutOpen = true)}
+        onOpenArfLabs={openArfLabs}
       />
     {:else if projectStore.stage === "tagging"}
       <MatchTaggingWorkspace />
@@ -935,6 +980,62 @@
         <div class="mm-actions">
           <button type="button" class="mm-btn" onclick={() => (isEditMetaOpen = false)}>Batal</button>
           <button type="button" class="mm-btn primary" onclick={saveEditMeta}>Simpan Info</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if isAboutOpen}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div class="meta-modal-backdrop" role="presentation" onclick={() => (isAboutOpen = false)}>
+      <div class="meta-modal-card about-modal-card" role="dialog" aria-label="Tentang Aplikasi" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+        <div class="about-hero">
+          <img src="/logo.png" alt="ARF FutsalTag" class="about-logo" />
+          <div class="about-title-group">
+            <div class="about-title-row">
+              <h3>ARF FutsalTag</h3>
+              <span class="about-ver-pill">v{appVersion}</span>
+            </div>
+            <p class="about-sub">Futsal Video Analyser, Telestrator &amp; Tactical Board</p>
+          </div>
+        </div>
+
+        <div class="about-specs">
+          <div class="about-spec-item">
+            <span class="about-spec-lbl">AI Tracking</span>
+            <span class="about-spec-val">YOLO26-S (ONNX GPU)</span>
+          </div>
+          <div class="about-spec-item">
+            <span class="about-spec-lbl">Mesin Video</span>
+            <span class="about-spec-val">FFmpeg Offline</span>
+          </div>
+          <div class="about-spec-item">
+            <span class="about-spec-lbl">Transkripsi</span>
+            <span class="about-spec-val">Whisper Offline</span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="about-powered-card"
+          onclick={openArfLabs}
+          title="Kunjungi https://www.arflabs.com"
+        >
+          <div class="about-powered-left">
+            <span class="about-powered-label">Powered by</span>
+            <strong class="about-powered-brand">ARF Labs</strong>
+          </div>
+          <span class="about-powered-url">
+            <span>www.arflabs.com</span>
+            <ExternalLink size={12} />
+          </span>
+        </button>
+
+        <div class="mm-actions">
+          <button type="button" class="mm-btn" disabled={isCheckingUpdate} onclick={handleManualCheckUpdate}>
+            {isCheckingUpdate ? "Memeriksa..." : "Cek Update"}
+          </button>
+          <button type="button" class="mm-btn primary" onclick={() => (isAboutOpen = false)}>Tutup</button>
         </div>
       </div>
     </div>
@@ -1624,5 +1725,134 @@
     to {
       transform: rotate(360deg);
     }
+  }
+
+  .about-modal-card {
+    max-width: 410px;
+    gap: 14px;
+  }
+
+  .about-hero {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .about-logo {
+    width: 48px;
+    height: 48px;
+    border-radius: 10px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
+  .about-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .about-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .about-title-row h3 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 800;
+    color: inherit;
+  }
+
+  .about-ver-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #38bdf8;
+  }
+
+  .about-sub {
+    margin: 0;
+    font-size: 11.5px;
+    color: #94a3b8;
+  }
+
+  .about-specs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .about-spec-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(15, 23, 42, 0.45);
+  }
+
+  .about-spec-lbl {
+    font-size: 10px;
+    color: #94a3b8;
+  }
+
+  .about-spec-val {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #e2e8f0;
+  }
+
+  .about-powered-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 9px;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: linear-gradient(135deg, rgba(14, 116, 144, 0.2), rgba(30, 58, 138, 0.25));
+    color: #f8fafc;
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+  }
+
+  .about-powered-card:hover {
+    border-color: #38bdf8;
+    transform: translateY(-1px);
+  }
+
+  .about-powered-left {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+  }
+
+  .about-powered-label {
+    font-size: 10px;
+    color: #94a3b8;
+  }
+
+  .about-powered-brand {
+    font-size: 13px;
+    font-weight: 800;
+    color: #38bdf8;
+  }
+
+  .about-powered-url {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #bae6fd;
   }
 </style>

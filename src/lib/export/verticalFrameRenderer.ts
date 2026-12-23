@@ -1,43 +1,66 @@
-import type { DrawingElement, VerticalFrameConfig, VerticalVideoFit } from '$lib/types';
+import type {
+  DrawingElement,
+  VerticalFrameConfig,
+  VerticalFrameSavedPreset,
+  VerticalVideoFit,
+} from '$lib/types';
 import {
   getElementPointsAtTime,
   getInterpolatedPosition,
   isElementVisibleAtTime,
 } from '$lib/tracking/playerTracker';
 
-export interface VerticalFramePreset {
-  id: string;
-  label: string;
-  bgColor: string;
-  accentColor: string;
-  secondaryColor: string;
-  footerBgColor: string;
-}
-
-export const VERTICAL_FRAME_PRESETS: VerticalFramePreset[] = [
+export const VERTICAL_FRAME_PRESETS: VerticalFrameSavedPreset[] = [
   {
-    id: 'pro-light',
-    label: 'Pro Light',
-    bgColor: '#F8FAFC',
-    accentColor: '#0D1B3E',
-    secondaryColor: '#1D4ED8',
-    footerBgColor: '#0A1530',
+    id: 'reels-pro-cyan',
+    label: 'Reels Pro Cyan',
+    builtIn: true,
+    config: {
+      mode: 'pro-card',
+      videoFit: 'zoom',
+      cropFocus: 'auto-ai',
+      showCorners: true,
+      showCourtLines: true,
+      showFooter: true,
+      bgColor: '#060D1F',
+      accentColor: '#F8FAFC',
+      secondaryColor: '#00E5FF',
+      footerBgColor: '#040916',
+    },
   },
   {
-    id: 'arf-dark',
-    label: 'ARF Dark',
-    bgColor: '#0B1528',
-    accentColor: '#F8FAFC',
-    secondaryColor: '#00E5FF',
-    footerBgColor: '#050B16',
+    id: 'tiktok-royal-gold',
+    label: 'TikTok Royal Gold',
+    builtIn: true,
+    config: {
+      mode: 'pro-card',
+      videoFit: 'zoom',
+      cropFocus: 'auto-ai',
+      showCorners: true,
+      showCourtLines: true,
+      showFooter: true,
+      bgColor: '#0A1736',
+      accentColor: '#F5C45E',
+      secondaryColor: '#CEA468',
+      footerBgColor: '#060E22',
+    },
   },
   {
-    id: 'royal-gold',
-    label: 'Royal Gold',
-    bgColor: '#10182B',
-    accentColor: '#F5B942',
-    secondaryColor: '#E2E8F0',
-    footerBgColor: '#090E1A',
+    id: 'minimalis-evaluasi',
+    label: 'Minimalis Evaluasi',
+    builtIn: true,
+    config: {
+      mode: 'pro-card',
+      videoFit: 'contain',
+      cropFocus: 'center',
+      showCorners: false,
+      showCourtLines: false,
+      showFooter: true,
+      bgColor: '#F8FAFC',
+      accentColor: '#0D1B3E',
+      secondaryColor: '#1D4ED8',
+      footerBgColor: '#0A1530',
+    },
   },
 ];
 

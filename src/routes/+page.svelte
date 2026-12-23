@@ -29,7 +29,6 @@
     Clock,
     RefreshCw,
     FolderSymlink,
-    GitMerge,
     Sun,
     Moon,
     Contrast,
@@ -97,7 +96,6 @@
   let isPresentationOpen = $state(false);
   let isTeamDbOpen = $state(false);
   let isSeasonAnalyticsOpen = $state(false);
-  let isMergeProjectOpen = $state(false);
   let isShiftTimesOpen = $state(false);
   let isProjectMenuOpen = $state(false);
   let isProMenuOpen = $state(false);
@@ -137,14 +135,14 @@
   let isInstallingUpdate = $state(false);
   let updateProgress = $state(0);
   let updateError = $state<string | null>(null);
-  let appVersion = $state<string>(pkg.version || "0.3.9");
+  let appVersion = $state<string>(pkg.version || "0.4.0");
   let isAboutOpen = $state(false);
   const isProjectorWindow =
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).get("screen") === "presenter";
 
   async function openArfLabs() {
-    const url = "https://www.arflabs.com";
+    const url = "https://arflabs.web.id";
     try {
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         const { openUrl } = await import("@tauri-apps/plugin-opener");
@@ -404,11 +402,6 @@
     metaComp = projectStore.competitionName;
     metaDate = projectStore.matchDate;
     isEditMetaOpen = true;
-  }
-
-  function openMergeProjectModal() {
-    isProjectMenuOpen = false;
-    isMergeProjectOpen = true;
   }
 
   function openShiftTimesModal() {
@@ -770,10 +763,6 @@
         <span>Relink Folder Massal</span>
       </button>
       <div class="pd-divider"></div>
-      <button type="button" class="pd-item" onclick={openMergeProjectModal} title="Gabungkan data tag dari laptop atau analis lain dengan sinkronisasi kickoff">
-        <GitMerge size={13} />
-        <span>Gabung Tag dari Laptop Lain...</span>
-      </button>
       <button type="button" class="pd-item" onclick={openShiftTimesModal} title="Geser timestamp seluruh tag beberapa detik (misal untuk menyelaraskan rekaman)">
         <Clock size={13} />
         <span>Geser Waktu Semua Tag...</span>
@@ -926,18 +915,6 @@
     {/await}
   {/if}
 
-  {#if isMergeProjectOpen}
-    {#await import("$lib/components/MergeProjectModal.svelte") then { default: MergeProjectModal }}
-      <MergeProjectModal
-        isOpen={isMergeProjectOpen}
-        onClose={() => (isMergeProjectOpen = false)}
-        onMerged={(res) => {
-          showSaveToast(`Berhasil menggabungkan ${res.mergedCount} tag baru dari analis lain!`);
-        }}
-      />
-    {/await}
-  {/if}
-
   {#if isShiftTimesOpen}
     {#await import("$lib/components/ShiftActionTimesModal.svelte") then { default: ShiftActionTimesModal }}
       <ShiftActionTimesModal
@@ -1019,14 +996,14 @@
           type="button"
           class="about-powered-card"
           onclick={openArfLabs}
-          title="Kunjungi https://www.arflabs.com"
+          title="Kunjungi https://arflabs.web.id"
         >
           <div class="about-powered-left">
             <span class="about-powered-label">Powered by</span>
             <strong class="about-powered-brand">ARF Labs</strong>
           </div>
           <span class="about-powered-url">
-            <span>www.arflabs.com</span>
+            <span>arflabs.web.id</span>
             <ExternalLink size={12} />
           </span>
         </button>

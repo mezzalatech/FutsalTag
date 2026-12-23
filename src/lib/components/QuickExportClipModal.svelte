@@ -8,6 +8,7 @@
     type ExportAspectRatio,
     type ExportCrfPreset,
   } from '$lib/export/exportEstimator';
+  import { VERTICAL_FRAME_PRESETS } from '$lib/export/verticalFrameRenderer';
   import { Download, X, Sparkles, Smartphone, Monitor } from 'lucide-svelte';
 
   interface Props {
@@ -95,6 +96,33 @@
           </button>
         </div>
       </div>
+
+      {#if aspectRatio === '9:16'}
+        <div class="qe-section">
+          <span class="qe-lbl">
+            Template 9:16
+            <small class="qe-preset-meta">
+              ({projectStore.verticalFrameConfig.brandName || 'ARF FUTSALTAG'} · {projectStore.verticalFrameConfig.videoFit === 'zoom' ? 'Zoom 4:5' : 'Utuh 16:9'})
+            </small>
+          </span>
+          <div class="qe-pills">
+            {#each [...VERTICAL_FRAME_PRESETS, ...projectStore.customVerticalFramePresets] as p (p.id)}
+              <button
+                type="button"
+                class="qe-pill qe-preset-pill"
+                class:active={projectStore.activeVerticalPresetId === p.id}
+                onclick={() => projectStore.applyVerticalFramePreset(p)}
+              >
+                <span
+                  class="qe-preset-dot"
+                  style="background-color: {p.config.secondaryColor || '#38bdf8'};"
+                ></span>
+                <span>{p.label}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       <div class="qe-grid-2">
         <div class="qe-section">
@@ -295,6 +323,25 @@
     background: #0284c7;
     border-color: #38bdf8;
     color: #ffffff;
+  }
+
+  .qe-preset-meta {
+    font-weight: 500;
+    color: #64748b;
+  }
+
+  .qe-preset-pill {
+    flex: 0 1 auto;
+    font-size: 10.5px;
+    padding: 5px 8px;
+  }
+
+  .qe-preset-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    flex-shrink: 0;
   }
 
   .qe-tel-check {

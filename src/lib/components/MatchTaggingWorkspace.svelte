@@ -94,7 +94,6 @@
     Columns2,
     Smartphone,
     Clock,
-    GitMerge,
     SlidersHorizontal,
     Layout,
     Grid,
@@ -401,7 +400,6 @@
   let showPhoneRemoteModal = $state(false);
   let isPhoneRemoteRunning = $state(false);
   let showShiftTimesModal = $state(false);
-  let showMergeProjectModal = $state(false);
   let copiedMeta = $state<{
     labels: TagDescriptor[];
     players: string[];
@@ -3635,17 +3633,6 @@
       <button
         type="button"
         class="tm-item"
-        onclick={() => {
-          showToolsMenu = false;
-          showMergeProjectModal = true;
-        }}
-      >
-        <GitMerge size={12} />
-        <span>Gabung Tag Analis Lain</span>
-      </button>
-      <button
-        type="button"
-        class="tm-item"
         class:active={isPhoneRemoteRunning}
         onclick={() => {
           showToolsMenu = false;
@@ -5718,20 +5705,6 @@
         `${n} klip digeser ${delta >= 0 ? "+" : ""}${delta.toFixed(1)}s (Ctrl+Z untuk batal)`,
       )}
   />
-
-  {#if showMergeProjectModal}
-    {#await import("$lib/components/MergeProjectModal.svelte") then { default: MergeProjectModal }}
-      <MergeProjectModal
-        isOpen={showMergeProjectModal}
-        onClose={() => (showMergeProjectModal = false)}
-        onMerged={(res) => {
-          notifyUser(
-            `Berhasil menggabungkan ${res.mergedCount} tag dari analis lain! (Ctrl+Z untuk batal)`,
-          );
-        }}
-      />
-    {/await}
-  {/if}
 
   <QuickExportClipModal
     clip={quickExportModalClip}

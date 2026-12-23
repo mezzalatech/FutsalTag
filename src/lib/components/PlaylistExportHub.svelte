@@ -35,7 +35,6 @@
     Upload,
     FileCode2,
     MonitorPlay,
-    CloudUpload,
     Globe,
     Plus,
     Pencil,
@@ -53,7 +52,6 @@
     type ClipSortMode,
   } from "$lib/utils/clipSort";
   import { exportInteractiveHtmlStatsReport } from "$lib/export/htmlStatsReport";
-  import CloudExportModal from "$lib/components/CloudExportModal.svelte";
   import {
     renderDrawingsToCanvas,
     renderDrawingsToDataUrl,
@@ -199,8 +197,16 @@
   let wmLogoInputEl = $state<HTMLInputElement | undefined>(undefined);
   let deckImageInputEl = $state<HTMLInputElement | undefined>(undefined);
   let deckVideoInputEl = $state<HTMLInputElement | undefined>(undefined);
-  let isCloudOpen = $state(false);
+  let showSaveVfPreset = $state(false);
+  let newVfPresetName = $state("");
   let selectedClipKeys = $state<string[]>([]);
+
+  function handleSaveVfPreset() {
+    if (projectStore.saveCustomVerticalFramePreset(newVfPresetName)) {
+      newVfPresetName = "";
+      showSaveVfPreset = false;
+    }
+  }
   let showTitleSlideForm = $state(false);
   let newSlideTitle = $state("");
   let newSlideSubtitle = $state("");
@@ -2915,25 +2921,87 @@
 
                     <div class="vf-controls-col">
                       <div class="vf-presets">
-                        {#each VERTICAL_FRAME_PRESETS as p (p.id)}
+                        {#each [...VERTICAL_FRAME_PRESETS, ...projectStore.customVerticalFramePresets] as p (p.id)}
+                          <div
+                            class="vf-preset-chip"
+                            class:active={projectStore.activeVerticalPresetId === p.id}
+                          >
+                            <button
+                              type="button"
+                              class="vf-preset-apply"
+                              onclick={() => projectStore.applyVerticalFramePreset(p)}
+                              title="Terapkan preset {p.label}"
+                            >
+                              <span
+                                class="vf-preset-dot"
+                                style="background-color: {p.config.secondaryColor || '#38bdf8'};"
+                              ></span>
+                              <span>{p.label}</span>
+                            </button>
+                            {#if !p.builtIn}
+                              <button
+                                type="button"
+                                class="vf-preset-del"
+                                aria-label="Hapus preset {p.label}"
+                                title="Hapus preset {p.label}"
+                                onclick={(e) => {
+                                  e.stopPropagation();
+                                  projectStore.deleteCustomVerticalFramePreset(p.id);
+                                }}
+                              >
+                                ×
+                              </button>
+                            {/if}
+                          </div>
+                        {/each}
+                        {#if !showSaveVfPreset}
+                          <button
+                            type="button"
+                            class="btn-res vf-preset-add"
+                            onclick={() => (showSaveVfPreset = true)}
+                            title="Simpan pengaturan bingkai 9:16 saat ini sebagai preset baru"
+                          >
+                            + Simpan Preset
+                          </button>
+                        {/if}
+                      </div>
+
+                      {#if showSaveVfPreset}
+                        <div class="vf-save-preset-row">
+                          <input
+                            type="text"
+                            class="vf-preset-input"
+                            bind:value={newVfPresetName}
+                            maxlength="32"
+                            placeholder="Nama preset 9:16..."
+                            onkeydown={(e) => {
+                              if (e.key === "Enter") handleSaveVfPreset();
+                              if (e.key === "Escape") {
+                                showSaveVfPreset = false;
+                                newVfPresetName = "";
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            class="btn-res active"
+                            disabled={!newVfPresetName.trim()}
+                            onclick={handleSaveVfPreset}
+                          >
+                            Simpan
+                          </button>
                           <button
                             type="button"
                             class="btn-res"
-                            class:active={vf.bgColor.toUpperCase() === p.bgColor &&
-                              vf.accentColor.toUpperCase() === p.accentColor &&
-                              vf.footerBgColor.toUpperCase() === p.footerBgColor}
-                            onclick={() =>
-                              projectStore.updateVerticalFrameConfig({
-                                bgColor: p.bgColor,
-                                accentColor: p.accentColor,
-                                secondaryColor: p.secondaryColor,
-                                footerBgColor: p.footerBgColor,
-                              })}
+                            onclick={() => {
+                              showSaveVfPreset = false;
+                              newVfPresetName = "";
+                            }}
                           >
-                            {p.label}
+                            Batal
                           </button>
-                        {/each}
-                      </div>
+                        </div>
+                      {/if}
 
                       <label class="vf-field">
                         <span>Nama Brand / Header</span>
@@ -3445,23 +3513,12 @@
               <Globe size={13} />
               <span>Statistik HTML (Mobile)</span>
             </button>
-            <button
-              type="button"
-              class="btn-interop"
-              onclick={() => (isCloudOpen = true)}
-              title="Unggah proyek .futsal, statistik .html, atau video .mp4 ke Nextcloud / WebDAV / S3"
-            >
-              <CloudUpload size={13} />
-              <span>Upload Cloud (WebDAV / S3)</span>
-            </button>
           </div>
         </div>
       {/if}
     </div>
   </div>
 </div>
-
-<CloudExportModal isOpen={isCloudOpen} onClose={() => (isCloudOpen = false)} />
 
 <style>
   .playlist-export-hub {
@@ -5216,6 +5273,88 @@
     align-items: center;
     gap: 5px;
     flex-wrap: wrap;
+  }
+
+  .vf-preset-chip {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 5px;
+    border: 1px solid #1e3b68;
+    background: #0b1730;
+    overflow: hidden;
+  }
+
+  .vf-preset-chip.active {
+    border-color: #38bdf8;
+    background: rgba(2, 132, 199, 0.25);
+  }
+
+  .vf-preset-apply {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 7px;
+    border: none;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .vf-preset-chip.active .vf-preset-apply {
+    color: #ffffff;
+  }
+
+  .vf-preset-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    flex-shrink: 0;
+  }
+
+  .vf-preset-del {
+    border: none;
+    border-left: 1px solid rgba(148, 163, 184, 0.22);
+    background: transparent;
+    color: #94a3b8;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 5px;
+    cursor: pointer;
+  }
+
+  .vf-preset-del:hover {
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.16);
+  }
+
+  .vf-preset-add {
+    font-size: 10px;
+    padding: 3px 7px;
+  }
+
+  .vf-save-preset-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .vf-preset-input {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    border-radius: 5px;
+    border: 1px solid #243b61;
+    background: #0b1730;
+    color: #f8fafc;
+    font-size: 10.5px;
+    outline: none;
+  }
+
+  .vf-preset-input:focus {
+    border-color: #38bdf8;
   }
 
   .vf-mini-lbl {

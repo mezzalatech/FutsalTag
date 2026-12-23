@@ -44,7 +44,7 @@
   }
 
   let {
-    appVersion = "0.3.9",
+    appVersion = "0.4.0",
     onOpenTeamDatabase,
     onOpenSeasonAnalytics,
     onOpenAbout,
@@ -1215,7 +1215,7 @@
           type="button"
           class="hub-arflabs-link"
           onclick={() => onOpenArfLabs?.()}
-          title="Buka https://www.arflabs.com"
+          title="Buka https://arflabs.web.id"
         >
           <span>ARF Labs</span>
           <ExternalLink size={11} />

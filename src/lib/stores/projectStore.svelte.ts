@@ -17,6 +17,7 @@ import type {
   SpeedSegment,
   WatermarkConfig,
   VerticalFrameConfig,
+  VerticalFrameSavedPreset,
   PresentationSlide,
   PresentationDeck,
   LibraryMatchSource,
@@ -26,12 +27,11 @@ import type {
   MatchKind,
   RecentProjectEntry,
   SecondaryVideoAngle,
-  MergeProjectOptions,
-  MergeProjectPreview,
 } from '$lib/types';
 import { sortPresentationSlides, type ClipSortMode } from '$lib/utils/clipSort';
 
 const VERTICAL_FRAME_STORAGE_KEY = 'futsaltag_vertical_frame_v1';
+const VERTICAL_FRAME_PRESETS_STORAGE_KEY = 'futsaltag_vertical_frame_presets_v1';
 
 export const DEFAULT_VERTICAL_FRAME_CONFIG: VerticalFrameConfig = {
   mode: 'pro-card',
@@ -110,6 +110,37 @@ function loadInitialVerticalFrameConfig(): VerticalFrameConfig {
     return normalizeVerticalFrameConfig(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_VERTICAL_FRAME_CONFIG };
+  }
+}
+
+function loadCustomVerticalFramePresets(): VerticalFrameSavedPreset[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(VERTICAL_FRAME_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p): p is VerticalFrameSavedPreset => {
+        if (!p || typeof p !== 'object') return false;
+        const r = p as Record<string, unknown>;
+        return (
+          typeof r.id === 'string' &&
+          r.id.trim().length > 0 &&
+          typeof r.label === 'string' &&
+          r.label.trim().length > 0 &&
+          Boolean(r.config) &&
+          typeof r.config === 'object'
+        );
+      })
+      .map((p) => ({
+        id: p.id.trim(),
+        label: p.label.trim().slice(0, 32),
+        builtIn: false,
+        config: normalizeVerticalFrameConfig(p.config),
+      }));
+  } catch {
+    return [];
   }
 }
 
@@ -334,6 +365,8 @@ class ProjectStore {
     scaleRatio: 0.09,
   });
   verticalFrameConfig = $state<VerticalFrameConfig>(loadInitialVerticalFrameConfig());
+  customVerticalFramePresets = $state<VerticalFrameSavedPreset[]>(loadCustomVerticalFramePresets());
+  activeVerticalPresetId = $state<string | null>(null);
 
   updateVerticalFrameConfig(patch: Partial<VerticalFrameConfig>) {
     this.verticalFrameConfig = normalizeVerticalFrameConfig(
@@ -351,6 +384,49 @@ class ProjectStore {
       }
     }
     this.markDirty();
+  }
+
+  private persistCustomVerticalFramePresets() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(
+        VERTICAL_FRAME_PRESETS_STORAGE_KEY,
+        JSON.stringify(this.customVerticalFramePresets)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  applyVerticalFramePreset(preset: VerticalFrameSavedPreset) {
+    this.updateVerticalFrameConfig(preset.config);
+    this.activeVerticalPresetId = preset.id;
+  }
+
+  saveCustomVerticalFramePreset(rawName: string): VerticalFrameSavedPreset | null {
+    const label = rawName.trim().slice(0, 32);
+    if (!label) return null;
+    const existing = this.customVerticalFramePresets.find(
+      (p) => p.label.toLowerCase() === label.toLowerCase()
+    );
+    const saved: VerticalFrameSavedPreset = {
+      id: existing?.id ?? `vfp-${Date.now()}`,
+      label,
+      builtIn: false,
+      config: { ...this.verticalFrameConfig },
+    };
+    this.customVerticalFramePresets = existing
+      ? this.customVerticalFramePresets.map((p) => (p.id === existing.id ? saved : p))
+      : [...this.customVerticalFramePresets, saved];
+    this.activeVerticalPresetId = saved.id;
+    this.persistCustomVerticalFramePresets();
+    return saved;
+  }
+
+  deleteCustomVerticalFramePreset(id: string) {
+    this.customVerticalFramePresets = this.customVerticalFramePresets.filter((p) => p.id !== id);
+    if (this.activeVerticalPresetId === id) this.activeVerticalPresetId = null;
+    this.persistCustomVerticalFramePresets();
   }
   currentProjectFilePath = $state<string | null>(null);
   matchLibraryFolder = $state<string>(
@@ -2401,306 +2477,6 @@ class ProjectStore {
     } catch {
       return null;
     }
-  }
-
-  calculateMergeOffset(sourceProject: any, options: MergeProjectOptions): number {
-    if (!sourceProject) return 0;
-    if (options.syncMethod === 'none') {
-      return 0;
-    }
-    if (options.syncMethod === 'manual_offset') {
-      return Number(options.manualOffsetSec || 0);
-    }
-    if (options.syncMethod === 'kickoff') {
-      const p = options.referencePeriod || 1;
-      const targetKickoff = this.periodKickoffs.find((k) => k.period === p);
-      const sourceKickoffList = Array.isArray(sourceProject.periodKickoffs)
-        ? sourceProject.periodKickoffs
-        : [];
-      const sourceKickoff = sourceKickoffList.find((k: any) => k.period === p);
-      if (targetKickoff && sourceKickoff) {
-        return Number((targetKickoff.videoTime - sourceKickoff.videoTime).toFixed(2));
-      }
-      return Number(options.manualOffsetSec || 0);
-    }
-    if (options.syncMethod === 'anchor_tag') {
-      const targetTag = this.tags.find((t) => t.id === options.targetAnchorTagId);
-      const sourceTags = Array.isArray(sourceProject.tags) ? sourceProject.tags : [];
-      const sourceTag = sourceTags.find((t: any) => t.id === options.sourceAnchorTagId);
-      if (targetTag && sourceTag) {
-        return Number((targetTag.startTime - sourceTag.startTime).toFixed(2));
-      }
-      return 0;
-    }
-    return 0;
-  }
-
-  calculateMergePreview(sourceProject: any, options: MergeProjectOptions): MergeProjectPreview {
-    const emptyPreview: MergeProjectPreview = {
-      sourceTitle: 'Tidak Diketahui',
-      sourceAnalyst: undefined,
-      totalSourceTags: 0,
-      tagsToMergeCount: 0,
-      calculatedOffsetSec: 0,
-      duplicateCount: 0,
-      newCategoriesCount: 0,
-      rosterAdditionsCount: 0,
-      availableCategories: [],
-    };
-    if (!sourceProject) return emptyPreview;
-
-    const sourceTags: VideoTagEvent[] = Array.isArray(sourceProject.tags) ? sourceProject.tags : [];
-    const sourceTitle = sourceProject.matchInfo?.title || 'Proyek Eksternal';
-    const sourceAnalyst = options.analystName || sourceProject.analystName || 'Analis Laptop Lain';
-    const offset = this.calculateMergeOffset(sourceProject, options);
-    const tol = options.duplicateToleranceSec ?? 1.5;
-
-    const catSet = new Set<string>();
-    sourceTags.forEach((t) => {
-      if (t.category) catSet.add(t.category);
-    });
-    const availableCategories = Array.from(catSet);
-
-    const activeCategories = this.activeBoard?.buttons.map((b) => b.name) || [];
-    const currentTagCategories = new Set(this.tags.map((t) => t.category));
-    let newCategoriesCount = 0;
-    for (const c of availableCategories) {
-      if (!currentTagCategories.has(c as any) && !activeCategories.includes(c)) {
-        newCategoriesCount++;
-      }
-    }
-
-    const filtered = sourceTags.filter((t) => {
-      if (options.categoryFilter !== undefined) {
-        return options.categoryFilter.includes(t.category);
-      }
-      return true;
-    });
-
-    let duplicateCount = 0;
-    for (const st of filtered) {
-      const shiftedStart = Math.max(0, st.startTime + offset);
-      const isDup = this.tags.some(
-        (tt) =>
-          tt.category === st.category &&
-          Math.abs(tt.startTime - shiftedStart) <= tol
-      );
-      if (isDup) duplicateCount++;
-    }
-
-    let rosterAdditionsCount = 0;
-    if (options.mergeRoster && Array.isArray(sourceProject.roster)) {
-      const myRosterKeys = new Set(this.roster.map((p) => `${p.num}_${p.name.toLowerCase()}`));
-      for (const sp of sourceProject.roster) {
-        const key = `${sp.num}_${(sp.name || '').toLowerCase()}`;
-        if (!myRosterKeys.has(key)) rosterAdditionsCount++;
-      }
-    }
-
-    const tagsToMergeCount =
-      options.duplicateStrategy === 'skip_duplicate'
-        ? filtered.length - duplicateCount
-        : filtered.length;
-
-    return {
-      sourceTitle,
-      sourceAnalyst,
-      totalSourceTags: sourceTags.length,
-      tagsToMergeCount: Math.max(0, tagsToMergeCount),
-      calculatedOffsetSec: offset,
-      duplicateCount,
-      newCategoriesCount,
-      rosterAdditionsCount,
-      availableCategories,
-    };
-  }
-
-  mergeProjectData(sourceProject: any, options: MergeProjectOptions): {
-    mergedCount: number;
-    skippedCount: number;
-    newRosterCount: number;
-  } {
-    if (!sourceProject || !Array.isArray(sourceProject.tags)) {
-      return { mergedCount: 0, skippedCount: 0, newRosterCount: 0 };
-    }
-
-    const sourceTags: VideoTagEvent[] = sourceProject.tags;
-    const offset = this.calculateMergeOffset(sourceProject, options);
-    const tol = options.duplicateToleranceSec ?? 1.5;
-    const analyst = options.analystName?.trim() || sourceProject.analystName || 'Analis Laptop Lain';
-    const prefix = options.tagTitlePrefix?.trim() || '';
-
-    let mergedCount = 0;
-    let skippedCount = 0;
-    let newRosterCount = 0;
-
-    const label = `Gabung ${sourceTags.length} Tag dari ${analyst} (${offset >= 0 ? '+' : ''}${offset.toFixed(1)}s)`;
-
-    this.runBatchTagMutation(label, () => {
-      const originalTags = [...this.tags];
-      let currentTags = [...this.tags];
-      const tagIdMap = new Map<string, string>();
-      const baseTs = Date.now();
-
-      sourceTags.forEach((st, idx) => {
-        if (options.categoryFilter !== undefined) {
-          if (!options.categoryFilter.includes(st.category)) {
-            skippedCount++;
-            return;
-          }
-        }
-
-        const shiftedStart = Number(Math.max(0, st.startTime + offset).toFixed(2));
-        const originalDur = Math.max(0.2, (st.endTime ?? st.startTime + 2) - st.startTime);
-        const shiftedEnd = Number(Math.max(shiftedStart + 0.2, (st.endTime ?? st.startTime + 2) + offset).toFixed(2));
-        const actualDur = shiftedEnd - shiftedStart;
-        const finalEnd = actualDur < 0.2 ? Number((shiftedStart + originalDur).toFixed(2)) : shiftedEnd;
-
-        // Compare duplicates against pre-merge tags snapshot
-        const originalDup = originalTags.find(
-          (t) => t.category === st.category && Math.abs(t.startTime - shiftedStart) <= tol
-        );
-
-        if (originalDup) {
-          if (options.duplicateStrategy === 'skip_duplicate') {
-            tagIdMap.set(st.id, originalDup.id);
-            skippedCount++;
-            return;
-          }
-          if (options.duplicateStrategy === 'overwrite_existing') {
-            const idxInCur = currentTags.findIndex((t) => t.id === originalDup.id);
-            if (idxInCur !== -1) currentTags.splice(idxInCur, 1);
-          }
-        }
-
-        // Clone tag with shifted times and analyst attribution
-        const newId = `tag_${baseTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
-        tagIdMap.set(st.id, newId);
-        const newTitle = prefix ? `[${prefix}] ${st.title || st.category}` : (st.title || st.category);
-
-        const shiftedLabels = st.labels?.map((l) => ({
-          ...l,
-          atTime: Number(Math.max(0, l.atTime + offset).toFixed(2)),
-        }));
-        const shiftedStops = st.freezeStops?.map((s) => ({
-          ...s,
-          time: Number(Math.max(0, s.time + offset).toFixed(2)),
-        }));
-        const shiftedDrawings = st.drawings?.map((d) => ({
-          ...d,
-          timeStart: typeof d.timeStart === 'number' ? Number(Math.max(0, d.timeStart + offset).toFixed(2)) : d.timeStart,
-          timeEnd: typeof d.timeEnd === 'number' ? Number(Math.max(0, d.timeEnd + offset).toFixed(2)) : d.timeEnd,
-          keyframes: d.keyframes?.map((k) => ({
-            ...k,
-            time: Number(Math.max(0, k.time + offset).toFixed(2)),
-          })),
-          manualPins: d.manualPins?.map((k) => ({
-            ...k,
-            time: Number(Math.max(0, k.time + offset).toFixed(2)),
-          })),
-        }));
-
-        const newTag: VideoTagEvent = {
-          ...st,
-          id: newId,
-          title: newTitle,
-          startTime: shiftedStart,
-          endTime: finalEnd,
-          freezeTimestamp: typeof st.freezeTimestamp === 'number' ? Number(Math.max(0, st.freezeTimestamp + offset).toFixed(2)) : st.freezeTimestamp,
-          labels: shiftedLabels,
-          freezeStops: shiftedStops,
-          drawings: shiftedDrawings,
-          analystName: analyst,
-          sourceProjectId: sourceProject.matchInfo?.title || 'ExternalProject',
-        };
-
-        currentTags.push(newTag);
-        mergedCount++;
-      });
-
-      // Sort tags chronologically by startTime
-      currentTags.sort((a, b) => a.startTime - b.startTime);
-      this.tags = currentTags;
-
-      // Inherit period kickoffs if active project has none yet
-      if (this.periodKickoffs.length === 0 && Array.isArray(sourceProject.periodKickoffs) && sourceProject.periodKickoffs.length > 0) {
-        this.periodKickoffs = sourceProject.periodKickoffs.map((k: PeriodKickoff) => ({
-          ...k,
-          videoTime: Number(Math.max(0, k.videoTime + offset).toFixed(2)),
-        }));
-        this.useMatchClock = Boolean(sourceProject.useMatchClock || this.periodKickoffs.length > 0);
-      }
-
-      // Merge Roster if opted
-      if (options.mergeRoster && Array.isArray(sourceProject.roster)) {
-        const myRosterKeys = new Set(this.roster.map((p) => `${p.num}_${p.name.toLowerCase()}`));
-        const rosterToAdd: RosterPlayer[] = [];
-        for (let rIdx = 0; rIdx < sourceProject.roster.length; rIdx++) {
-          const sp = sourceProject.roster[rIdx];
-          const key = `${sp.num}_${(sp.name || '').toLowerCase()}`;
-          if (!myRosterKeys.has(key)) {
-            rosterToAdd.push({
-              ...sp,
-              id: `r_merged_${baseTs}_${rIdx}_${Math.random().toString(36).slice(2, 5)}`,
-            });
-            myRosterKeys.add(key);
-            newRosterCount++;
-          }
-        }
-        if (rosterToAdd.length > 0) {
-          this.roster = [...this.roster, ...rosterToAdd];
-        }
-      }
-
-      // Merge Playlists if opted (ActionPlaylist uses items: ActionPlaylistItem[])
-      if (options.mergePlaylists && Array.isArray(sourceProject.playlists)) {
-        const currentTagMap = new Map(this.tags.map((t) => [t.id, t]));
-        const existingPlNames = new Set(this.playlists.map((pl) => pl.title.toLowerCase()));
-        sourceProject.playlists.forEach((pl: any, plIdx: number) => {
-          const rawItems = Array.isArray(pl?.items) ? pl.items : [];
-          if (rawItems.length === 0) return;
-
-          const remappedItems: any[] = [];
-          for (const item of rawItems) {
-            const origTagId = item?.tagEventId || item?.tagEvent?.id;
-            const mappedId = origTagId ? tagIdMap.get(origTagId) : undefined;
-            const tagObj = mappedId ? currentTagMap.get(mappedId) : undefined;
-            if (!mappedId || !tagObj) continue;
-            remappedItems.push({
-              id: `pli_merged_${baseTs}_${plIdx}_${remappedItems.length}`,
-              tagEventId: mappedId,
-              order: remappedItems.length + 1,
-              pauseDuration: tagObj.pauseDuration ?? item.pauseDuration ?? 3.0,
-              title: tagObj.title,
-              tagEvent: tagObj,
-            });
-          }
-
-          if (remappedItems.length > 0) {
-            const baseTitle = pl.title || `Playlist ${plIdx + 1}`;
-            const finalTitle = existingPlNames.has(baseTitle.toLowerCase())
-              ? `${baseTitle} (${analyst})`
-              : `${baseTitle} (${analyst})`;
-            this.playlists = [
-              ...this.playlists,
-              {
-                id: `pl_merged_${baseTs}_${plIdx}`,
-                title: finalTitle,
-                description: pl.description || `Digabung dari ${analyst}`,
-                createdAt: new Date().toISOString(),
-                items: remappedItems,
-              },
-            ];
-            existingPlNames.add(finalTitle.toLowerCase());
-          }
-        });
-      }
-
-      this.syncPlaylistsAfterTagsRestore();
-    });
-
-    this.markDirty();
-    return { mergedCount, skippedCount, newRosterCount };
   }
 
   async runAutoSave(): Promise<boolean> {

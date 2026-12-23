@@ -21,7 +21,14 @@
     SubtitleCue,
     FreezeStop,
     SpeedSegment,
+    TelestrationStylePreset,
   } from "$lib/types";
+  import {
+    BUILTIN_TELESTRATION_PRESETS,
+    loadCustomTelestrationPresets,
+    saveCustomTelestrationPresets,
+    upsertCustomTelestrationPreset,
+  } from "$lib/export/telestrationPresets";
   import { buildWatermarkExportPayload } from "$lib/export/watermark";
   import {
     toSpeedSegmentsExportPayload,
@@ -160,6 +167,16 @@
   // Telestration Drawing State
   let activeTool = $state<DrawingToolType>("spotlight-3d");
   let activeColor = $state("#00f0ff");
+  let defaultSizeScale = $state(1.0);
+  let defaultAnimationStyle = $state<BroadcastAnimationStyle>("none");
+  let defaultMotionTrail = $state(false);
+  let defaultPuddleEffect = $state(false);
+  let customStylePresets = $state<TelestrationStylePreset[]>(
+    loadCustomTelestrationPresets(),
+  );
+  let activeStylePresetId = $state<string | null>(null);
+  let showSaveStylePreset = $state(false);
+  let newStylePresetName = $state("");
   let drawings = $state<DrawingElement[]>([]);
   let inProgressDrawing = $state<DrawingElement | null>(null);
   let draftCursorPt = $state<Point2D | null>(null);
@@ -634,6 +651,60 @@
       drawings = [...drawings];
       drawCanvas();
     }
+  }
+
+  function applyTelestrationStylePreset(preset: TelestrationStylePreset) {
+    activeStylePresetId = preset.id;
+    activeColor = preset.color;
+    defaultSizeScale = preset.sizeScale;
+    pauseDuration = preset.pauseDuration;
+    isFloorBlend = preset.isFloorBlend;
+    defaultAnimationStyle = preset.animationStyle;
+    defaultMotionTrail = preset.motionTrail;
+    defaultPuddleEffect = preset.puddleEffect;
+    if (selectedElement) {
+      selectedElement.color = preset.color;
+      selectedElement.sizeScale = preset.sizeScale;
+      selectedElement.isChromaFloor =
+        selectedElement.type === "note-text" ? false : preset.isFloorBlend;
+      selectedElement.animationStyle = preset.animationStyle;
+      selectedElement.motionTrail = preset.motionTrail || undefined;
+      selectedElement.puddleEffect =
+        selectedElement.type === "note-text"
+          ? false
+          : preset.puddleEffect || undefined;
+      drawings = [...drawings];
+      drawCanvas();
+    }
+  }
+
+  function handleSaveStylePreset() {
+    const src = selectedElement;
+    const res = upsertCustomTelestrationPreset(
+      customStylePresets,
+      newStylePresetName,
+      {
+        color: src?.color || activeColor,
+        sizeScale: src?.sizeScale ?? defaultSizeScale,
+        pauseDuration,
+        isFloorBlend: src?.isChromaFloor ?? isFloorBlend,
+        animationStyle: src?.animationStyle ?? defaultAnimationStyle,
+        motionTrail: Boolean(src?.motionTrail ?? defaultMotionTrail),
+        puddleEffect: Boolean(src?.puddleEffect ?? defaultPuddleEffect),
+      },
+    );
+    if (!res) return;
+    customStylePresets = res.list;
+    saveCustomTelestrationPresets(res.list);
+    activeStylePresetId = res.saved.id;
+    newStylePresetName = "";
+    showSaveStylePreset = false;
+  }
+
+  function handleDeleteStylePreset(id: string) {
+    customStylePresets = customStylePresets.filter((p) => p.id !== id);
+    saveCustomTelestrationPresets(customStylePresets);
+    if (activeStylePresetId === id) activeStylePresetId = null;
   }
 
   function loadClipState(clip: VideoTagEvent, seekVideo: boolean = true) {
@@ -1862,7 +1933,12 @@
           isTracking: shouldTrackNow,
           ...getNewElementTimeRange(),
           isChromaFloor: isFloorBlend || isFloorElType(activeTool),
-          animationStyle: "none",
+          sizeScale: defaultSizeScale !== 1.0 ? defaultSizeScale : undefined,
+          animationStyle: defaultAnimationStyle,
+          motionTrail: defaultMotionTrail || undefined,
+          puddleEffect:
+            (activeTool === "note-text" ? false : defaultPuddleEffect) ||
+            undefined,
           label:
             activeTool === "magnifier"
               ? "1.8x Zoom"
@@ -1992,7 +2068,12 @@
           activeTool === "note-text"
             ? false
             : isFloorBlend || isFloorElType(activeTool),
-        animationStyle: "none",
+        sizeScale: defaultSizeScale !== 1.0 ? defaultSizeScale : undefined,
+        animationStyle: defaultAnimationStyle,
+        motionTrail: defaultMotionTrail || undefined,
+        puddleEffect:
+          (activeTool === "note-text" ? false : defaultPuddleEffect) ||
+          undefined,
         label:
           activeTool === "timer-overlay"
             ? "Transisi 4s"
@@ -2139,7 +2220,10 @@
       points: [startSnap.point],
       ...getNewElementTimeRange(),
       isChromaFloor: isFloorBlend || isFloorElType(activeTool),
-      animationStyle: "none",
+      sizeScale: defaultSizeScale !== 1.0 ? defaultSizeScale : undefined,
+      animationStyle: defaultAnimationStyle,
+      motionTrail: defaultMotionTrail || undefined,
+      puddleEffect: defaultPuddleEffect || undefined,
       label:
         activeTool === "magnifier"
           ? "1.8x Zoom"
@@ -4248,6 +4332,91 @@
           >{isMultiTracking ? "Memproses ONNX..." : "AI Detect 10 Pemain"}</span
         >
       </button>
+
+      <div class="palette-divider"></div>
+
+      <!-- PRESET GAYA (1-KLIK) -->
+      <div class="palette-group-title">PRESET GAYA</div>
+      <div class="style-presets-list">
+        {#each [...BUILTIN_TELESTRATION_PRESETS, ...customStylePresets] as sp (sp.id)}
+          <div
+            class="style-preset-chip"
+            class:active={activeStylePresetId === sp.id}
+          >
+            <button
+              type="button"
+              class="style-preset-apply"
+              onclick={() => applyTelestrationStylePreset(sp)}
+              title="Terapkan gaya {sp.label} ({sp.pauseDuration.toFixed(1)}s freeze, {Math.round(sp.sizeScale * 100)}%)"
+            >
+              <span
+                class="style-preset-dot"
+                style="background-color: {sp.color};"
+              ></span>
+              <span class="style-preset-lbl">{sp.label}</span>
+            </button>
+            {#if !sp.builtIn}
+              <button
+                type="button"
+                class="style-preset-del"
+                aria-label="Hapus preset {sp.label}"
+                title="Hapus preset {sp.label}"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  handleDeleteStylePreset(sp.id);
+                }}
+              >
+                ×
+              </button>
+            {/if}
+          </div>
+        {/each}
+        {#if !showSaveStylePreset}
+          <button
+            type="button"
+            class="style-preset-add"
+            onclick={() => (showSaveStylePreset = true)}
+            title="Simpan warna, ukuran, animasi & durasi freeze saat ini sebagai preset"
+          >
+            + Simpan Gaya
+          </button>
+        {:else}
+          <div class="style-preset-save-row">
+            <input
+              type="text"
+              class="style-preset-input"
+              bind:value={newStylePresetName}
+              maxlength="32"
+              placeholder="Nama preset..."
+              onkeydown={(e) => {
+                if (e.key === "Enter") handleSaveStylePreset();
+                if (e.key === "Escape") {
+                  showSaveStylePreset = false;
+                  newStylePresetName = "";
+                }
+              }}
+            />
+            <button
+              type="button"
+              class="style-preset-mini primary"
+              disabled={!newStylePresetName.trim()}
+              onclick={handleSaveStylePreset}
+            >
+              OK
+            </button>
+            <button
+              type="button"
+              class="style-preset-mini"
+              onclick={() => {
+                showSaveStylePreset = false;
+                newStylePresetName = "";
+              }}
+            >
+              ×
+            </button>
+          </div>
+        {/if}
+      </div>
 
       <div class="palette-divider"></div>
 
@@ -7608,5 +7777,132 @@
     .pause-slider {
       width: 110px;
     }
+  }
+
+  .style-presets-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 4px;
+  }
+
+  .style-preset-chip {
+    display: flex;
+    align-items: center;
+    border-radius: 6px;
+    border: 1px solid #1a355d;
+    background: #0a1426;
+    overflow: hidden;
+  }
+
+  .style-preset-chip.active {
+    border-color: #38bdf8;
+    background: rgba(2, 132, 199, 0.22);
+  }
+
+  .style-preset-apply {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 7px;
+    border: none;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 10.5px;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .style-preset-chip.active .style-preset-apply {
+    color: #ffffff;
+  }
+
+  .style-preset-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    flex-shrink: 0;
+  }
+
+  .style-preset-lbl {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .style-preset-del {
+    border: none;
+    border-left: 1px solid rgba(148, 163, 184, 0.2);
+    background: transparent;
+    color: #94a3b8;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 6px;
+    cursor: pointer;
+  }
+
+  .style-preset-del:hover {
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.16);
+  }
+
+  .style-preset-add {
+    width: 100%;
+    padding: 4px 7px;
+    border-radius: 6px;
+    border: 1px dashed #284574;
+    background: transparent;
+    color: #93c5fd;
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .style-preset-add:hover {
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+
+  .style-preset-save-row {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .style-preset-input {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    border-radius: 5px;
+    border: 1px solid #243b61;
+    background: #060b14;
+    color: #f8fafc;
+    font-size: 10.5px;
+    outline: none;
+  }
+
+  .style-preset-input:focus {
+    border-color: #38bdf8;
+  }
+
+  .style-preset-mini {
+    border: 1px solid #284574;
+    background: #0f172a;
+    color: #cbd5e1;
+    border-radius: 5px;
+    padding: 4px 6px;
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .style-preset-mini.primary {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
   }
 </style>

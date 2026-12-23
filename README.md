@@ -1,4 +1,4 @@
-# ARF FutsalTag (`v0.3.9`)
+# ARF FutsalTag (`v0.4.0`)
 
 **Aplikasi Desktop Analisis Video Pertandingan Futsal, Telestrasi Broadcast AI & Papan Taktik Interaktif (Windows & macOS — 100% Offline Bundle)**
 
@@ -6,7 +6,7 @@ ARF FutsalTag dibangun menggunakan **Tauri v2 (Rust)**, **Svelte 5 (Runes & Type
 
 - **Download Installer Terbaru (`.exe`, `.msi`, `.dmg`):** [GitHub Releases](https://github.com/mezzalatech/FutsalTag/releases/latest)
 - **Buku Panduan Pengguna (PDF Bergambar):** [Buku_Panduan_ARF_FutsalTag_v0.2.0.pdf](./Buku_Panduan_ARF_FutsalTag_v0.2.0.pdf)
-- **Powered by:** [ARF Labs](https://www.arflabs.com)
+- **Powered by:** [ARF Labs](https://arflabs.web.id)
 
 ---
 
@@ -15,7 +15,7 @@ ARF FutsalTag dibangun menggunakan **Tauri v2 (Rust)**, **Svelte 5 (Runes & Type
 ### 1. Project Hub, Impor Media & Kolaborasi Proyek (`.futsal`)
 - **3 Jalur Masuk Cepat:** *Analisis Pertandingan Penuh*, *Studio Telestrasi Singkat (OnlyDraw 1-Klip)*, dan *Papan Taktik Futsal (2D)*.
 - **Dukungan Sumber Video Lengkap:** Impor/gabung multi-video MP4, *Tagging Live* (Stopwatch tanpa video), Rekam Kamera / *Capture Card* (`LiveCameraCaptureStage`), hingga jembatan impor link online (`YouTube Bridge` / HLS `.m3u8` / `yt-dlp`).
-- **Kolaborasi & Relink Portabel:** Penyimpanan proyek tunggal `.futsal` + *Auto-save* cepat (debounce 4 detik + interval 60 detik) & peringatan perubahan belum tersimpan saat tutup jendela / `Cmd+Q`, **Multi-Analyst Tag Merge** (gabung tag dari laptop lain dengan sinkronisasi detik *kickoff*), **Geser Waktu Tag**, dan **Relink Folder Massal**.
+- **Penyimpanan & Relink Portabel:** Penyimpanan proyek tunggal `.futsal` + *Auto-save* cepat (debounce 4 detik + interval 60 detik) & peringatan perubahan belum tersimpan saat tutup jendela / `Cmd+Q`, **Geser Waktu Tag**, dan **Relink Folder Massal**.
 - **Antarmuka Responsif & Info Versi:** Pemeriksaan `yt-dlp`, perangkat kamera, pustaka pertandingan, deteksi peluit, dan Whisper berjalan *async* (tanpa membekukan UI), dilengkapi menu **Tentang Aplikasi** (versi terinstal + cek update) & footer *Powered by ARF Labs*.
 
 ### 2. Workspace Tagging 2-Tier, Action Pad & Menit Bermain 4v4
@@ -27,14 +27,14 @@ ARF FutsalTag dibangun menggunakan **Tauri v2 (Rust)**, **Svelte 5 (Runes & Type
 
 ### 3. Studio Telestrasi Broadcast & AI Tracking Offline
 - **17+ Alat Gambar Taktis:** *3D Spotlight*, *Panah Lengkung / Operan / Lari / Dribble*, *Panah Parabolik 3D*, *Lingkaran Pemain (#)*, *Garis Formasi (Player Link)*, *Bayangan Pemain (Ghost)*, *Zona Taktik (Arsir Dinamis)*, *3D Wall Barrier (Dinding Blok)*, *Radar Visi (FOV)*, *Area Kompak Tim (Hull)*, *Garis Jarak (Meter)*, *Sudut Passing (Angle)*, *Kecepatan Lari (km/h)*, *Timer Transisi (4s)*, *2D Mini Radar Peta*, *Lensa Zoom (Magnifier)*, *Silang Taktik*, *Catatan Teks*, dan *Marker Bebas*.
-- **Pratinjau *Live*, Warna Tool & Efek Broadcast:** Titik dan garis pratinjau mengikuti kursor sejak klik pertama; dilengkapi **Kustomisasi Warna Tool** (swatch & color picker), **Undo/Redo 40 langkah** (`Cmd/Ctrl+Z`, `Cmd+Shift+Z` / `Ctrl+Y`), efek **Motion Comet Trail**, **3D Puddle Ripple**, pola **Hatched Zone**, *Multi Freeze-Frame Stops*, dan *Voiceover + Transkrip Whisper Offline*.
+- **Pratinjau *Live*, Warna Tool, Preset Gaya & Efek Broadcast:** Titik dan garis pratinjau mengikuti kursor sejak klik pertama; dilengkapi **Kustomisasi Warna Tool** (swatch & color picker), **Preset Gaya Telestrasi (1-Klik)** (3 bawaan + simpan/hapus preset kustom), **Undo/Redo 40 langkah** (`Cmd/Ctrl+Z`, `Cmd+Shift+Z` / `Ctrl+Y`), efek **Motion Comet Trail**, **3D Puddle Ripple**, pola **Hatched Zone**, *Multi Freeze-Frame Stops*, dan *Voiceover + Transkrip Whisper Offline*.
 - **Hybrid AI Tracking & Kalibrasi $40\text{m} \times 20\text{m}$:**
   - Kalibrasi lapangan **Homography DLT 4-Titik** untuk pengukuran meter riil & luas area kompak ($m^2$).
   - Deteksi pemain lokal (**`YOLO26-S`** via ONNX Runtime GPU — CoreML di macOS / DirectML di Windows dengan fallback CPU) dipadukan dengan Spatial NCC, **Shared-Frame Multi-Point Tracking** (termasuk mode *hybrid* pemain/lantai kamera untuk *Zona Taktik*), serta segmentasi siluet pemain (`u2netp.onnx`) & *Chroma-Key* lantai.
   - Pembakaran grafis & animasi keyframe langsung ke MP4 melalui FFmpeg **direct binary RGBA pipe** (tanpa PNG per frame), hardware-accelerated video decode (`videotoolbox` / `d3d11va`), dan encoding (`h264_nvenc` / `h264_videotoolbox` / `libx264`).
 
 ### 4. Playlist, Studio Presentasi, Ekspor Multi-Format & Papan Taktik 2D
-- **3 Mode Ekspor Video + Bingkai Vertikal `9:16 Reels`:** Gabung jadi 1 video utuh, klip terpisah, atau dikelompokkan per folder kategori aksi di `1080p`/`720p`, **Ekspor Paket WhatsApp (<15 MB per pemain)**, serta **Bingkai Vertikal 9:16 Pro Futsal yang bisa dikustomisasi** (teks brand, logo header, ID Instagram & TikTok, judul klip otomatis/manual, mode Zoom 4:5 atau Utuh 16:9, serta fokus crop **Auto AI / Kiri / Tengah / Kanan** + live mini-preview) di Presentasi maupun Quick Export.
+- **3 Mode Ekspor Video + Bingkai Vertikal `9:16 Reels`:** Gabung jadi 1 video utuh, klip terpisah, atau dikelompokkan per folder kategori aksi di `1080p`/`720p`, **Ekspor Paket WhatsApp (<15 MB per pemain)**, serta **Bingkai Vertikal 9:16 Pro Futsal yang bisa dikustomisasi** dengan **Preset Template 9:16 (1-Klik)** (3 bawaan + simpan/hapus kustom, teks brand, logo header, ID Instagram & TikTok, judul klip otomatis/manual, mode Zoom 4:5 atau Utuh 16:9, serta fokus crop **Auto AI / Kiri / Tengah / Kanan** + live mini-preview) di Presentasi maupun Quick Export.
 - **Database Klub, Analitik Musim & Laporan Native `.xlsx`:** Manajemen roster klub & template impor/ekspor Excel `.xlsx`, analitik lintas pertandingan dalam satu musim, **Heatmap & Passing Network**, **Studio Presentasi Fullscreen**, dan **Ruang Ganti Chalkboard**.
 - **Papan Taktik 2D (`Coach Board`) & Training Session Planner:** 4 lantai lapangan FIFA + lantai kustom, formasi `3-1 Pivot`, `4-0 Flat`, `2-2 Box`, `Power Play 5v4`, animasi *multi-step* yang bisa diekspor langsung ke **Video MP4**, **PNG**, dan **PDF Drill**, serta penyusun sesi latihan lengkap (*Warm-up → Main → Finishing → Cool-down*).
 

@@ -585,35 +585,22 @@ export interface VideoProject {
   surfaceType: PitchSurfaceType;
 }
 
-// Multi-Analyst Tag Merging (Momen / Once Sport inspired)
-export type MergeSyncMethod = 'none' | 'kickoff' | 'anchor_tag' | 'manual_offset';
-export type MergeDuplicateStrategy = 'keep_both' | 'skip_duplicate' | 'overwrite_existing';
-
-export interface MergeProjectOptions {
-  syncMethod: MergeSyncMethod;
-  referencePeriod?: 1 | 2 | 3;
-  targetKickoffTime?: number;
-  sourceKickoffTime?: number;
-  targetAnchorTagId?: string;
-  sourceAnchorTagId?: string;
-  manualOffsetSec?: number;
-  analystName?: string;
-  tagTitlePrefix?: string;
-  duplicateStrategy: MergeDuplicateStrategy;
-  duplicateToleranceSec?: number; // default 1.5s
-  categoryFilter?: string[]; // categories to include (empty = all)
-  mergeRoster?: boolean;
-  mergePlaylists?: boolean;
+export interface VerticalFrameSavedPreset {
+  id: string;
+  label: string;
+  builtIn?: boolean;
+  config: Partial<VerticalFrameConfig>;
 }
 
-export interface MergeProjectPreview {
-  sourceTitle: string;
-  sourceAnalyst?: string;
-  totalSourceTags: number;
-  tagsToMergeCount: number;
-  calculatedOffsetSec: number;
-  duplicateCount: number;
-  newCategoriesCount: number;
-  rosterAdditionsCount: number;
-  availableCategories: string[];
+export interface TelestrationStylePreset {
+  id: string;
+  label: string;
+  builtIn?: boolean;
+  color: string;
+  sizeScale: number;
+  pauseDuration: number;
+  isFloorBlend: boolean;
+  animationStyle: BroadcastAnimationStyle;
+  motionTrail: boolean;
+  puddleEffect: boolean;
 }

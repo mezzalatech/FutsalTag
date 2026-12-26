@@ -9,6 +9,7 @@ import type {
   PlayerSilhouetteMask,
   Point2D,
   SubtitleCue,
+  TemporalCalibrationFrame,
 } from '$lib/types';
 import {
   getElementPointsAtTime,
@@ -17,14 +18,19 @@ import {
   getElementLifespanOpacity,
 } from '$lib/tracking/playerTracker';
 import {
+  calculatePitchCalibration,
   canvasToCourtMeters,
   getCalibratedDistanceMeters,
+  interpolateCalibrationAtTime,
+  resolveCourtPanningPoints,
   type CalibrationResult,
 } from '$lib/pitch/homographyCalibration';
 
 export interface RenderExportOptions {
   videoEl?: HTMLVideoElement | null;
   homographyResult?: CalibrationResult | null;
+  courtCalibrationFrames?: TemporalCalibrationFrame[] | null;
+  courtCalibrationAnchorTime?: number | null;
   chromaConfig?: ChromaFloorConfig | null;
   detectedBoxes?: DetectedPlayerBox[];
   silhouetteMask?: PlayerSilhouetteMask | null;
@@ -415,6 +421,15 @@ export function renderDrawingsToCanvas(
     ...options,
     sceneDrawings: options.sceneDrawings ?? visibleDrawings,
   };
+  if (!effectiveOpts.homographyResult && effectiveOpts.courtCalibrationFrames?.length) {
+    effectiveOpts.homographyResult = calculatePitchCalibration(
+      interpolateCalibrationAtTime(
+        effectiveOpts.courtCalibrationFrames,
+        currentTime,
+        effectiveOpts.courtCalibrationFrames[0]
+      )
+    );
+  }
 
   const floorMode = effectiveOpts.chromaConfig?.mode ?? 'ai-silhouette';
   const aiSilhouetteActive = Boolean(
@@ -535,6 +550,32 @@ export function renderDrawingsToRgba(
   return new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer);
 }
 
+export function computeDepthPerspectiveScale(
+  pt: Point2D,
+  homographyResult?: CalibrationResult | null
+): number {
+  if (homographyResult?.H_inv) {
+    const courtPt = canvasToCourtMeters(pt, homographyResult.H_inv);
+    const v = Math.max(0, Math.min(1, courtPt.y / 20));
+    return Math.max(0.65, Math.min(1.18, 0.68 + 0.48 * v));
+  }
+  const v = Math.max(0, Math.min(1, (pt.y - 0.22) / 0.68));
+  return Math.max(0.72, Math.min(1.12, 0.72 + 0.4 * v));
+}
+
+function shouldApplyDepthScaling(type: DrawingToolType): boolean {
+  return (
+    isFloorElType(type) ||
+    type === 'player-ghost' ||
+    type === 'player-cross' ||
+    type === 'pass-arrow' ||
+    type === 'curved-arrow' ||
+    type === 'run-arrow' ||
+    type === 'dribble-arrow' ||
+    type === 'parabolic-arrow'
+  );
+}
+
 function drawSingleElement(
   ctx: CanvasRenderingContext2D,
   el: DrawingElement,
@@ -544,11 +585,27 @@ function drawSingleElement(
   options: RenderExportOptions,
   skipScreenBlend: boolean
 ) {
-  const pts = getElementPointsAtTime(el, currentTime);
-  if (pts.length === 0) return;
+  const basePts = getElementPointsAtTime(el, currentTime);
+  if (basePts.length === 0) return;
+  const resolvedPan = resolveCourtPanningPoints(el, basePts, currentTime, {
+    frames: options.courtCalibrationFrames,
+    fallbackAnchorTime: options.courtCalibrationAnchorTime,
+    targetHomography: options.homographyResult,
+  });
+  const pts = resolvedPan.points;
 
   const sizeScale = Math.max(0.4, Math.min(2.5, el.sizeScale ?? 1.0));
-  const scaleFactor = (width / 1280) * sizeScale;
+  const avgPt =
+    pts.length === 1
+      ? pts[0]
+      : {
+          x: pts.reduce((s, p) => s + p.x, 0) / pts.length,
+          y: pts.reduce((s, p) => s + p.y, 0) / pts.length,
+        };
+  const depthScale = shouldApplyDepthScaling(el.type)
+    ? computeDepthPerspectiveScale(avgPt, options.homographyResult)
+    : 1.0;
+  const scaleFactor = (width / 1280) * sizeScale * depthScale;
   const animStyle = el.animationStyle ?? 'none';
   const elapsed =
     options.animElapsedSec ?? Math.max(0, currentTime - (el.timeStart ?? options.clipStartTime ?? 0));
@@ -703,8 +760,8 @@ function drawSingleElement(
       const p2Full = { x: pts[1].x * width, y: pts[1].y * height };
 
       let cpFull: Point2D;
-      if (el.controlPoint && !el.pointTracks && !el.keyframes?.length) {
-        cpFull = { x: el.controlPoint.x * width, y: el.controlPoint.y * height };
+      if (resolvedPan.controlPoint && !el.pointTracks && !el.keyframes?.length) {
+        cpFull = { x: resolvedPan.controlPoint.x * width, y: resolvedPan.controlPoint.y * height };
       } else {
         const mx = (p0.x + p2Full.x) / 2;
         const my = (p0.y + p2Full.y) / 2;

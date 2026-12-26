@@ -353,7 +353,7 @@ pub fn detect_rgb_frame(
     detect_rgb_frame_with_thresh(session, rgb, frame_w, frame_h, in_w, in_h, 0.35, 0.25)
 }
 
-fn letterbox_bilinear_nchw(
+pub(crate) fn letterbox_bilinear_nchw(
     rgb: &[u8],
     frame_w: u32,
     frame_h: u32,
@@ -1076,6 +1076,128 @@ fn compute_spatial_ncc(
     ((nr + ng + nb) / 3.0).clamp(0.0, 1.0)
 }
 
+#[derive(Clone, Debug)]
+struct Kalman2D {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    px_pos: f32,
+    px_vel: f32,
+    px_cov: f32,
+    py_pos: f32,
+    py_vel: f32,
+    py_cov: f32,
+}
+
+impl Kalman2D {
+    fn new(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+            px_pos: 0.001,
+            px_vel: 0.004,
+            px_cov: 0.0,
+            py_pos: 0.001,
+            py_vel: 0.004,
+            py_cov: 0.0,
+        }
+    }
+
+    fn predict_axis(
+        pos: &mut f32,
+        vel: &mut f32,
+        p_pos: &mut f32,
+        p_vel: &mut f32,
+        p_cov: &mut f32,
+        cam_delta: f32,
+        damp: f32,
+    ) {
+        *pos += cam_delta + *vel;
+        *vel *= damp;
+        let q_pos = 0.00022;
+        let q_vel = 0.0009;
+        let np_pos = *p_pos + 2.0 * *p_cov + *p_vel + q_pos;
+        let np_cov = (*p_cov + *p_vel) * damp;
+        let np_vel = *p_vel * damp * damp + q_vel;
+        *p_pos = np_pos;
+        *p_cov = np_cov;
+        *p_vel = np_vel;
+    }
+
+    fn update_axis(
+        pos: &mut f32,
+        vel: &mut f32,
+        p_pos: &mut f32,
+        p_vel: &mut f32,
+        p_cov: &mut f32,
+        meas: f32,
+        r_meas: f32,
+        vel_limit: f32,
+    ) {
+        let s = (*p_pos + r_meas).max(1e-6);
+        let k_pos = *p_pos / s;
+        let k_vel = *p_cov / s;
+        let innov = meas - *pos;
+        *pos += k_pos * innov;
+        *vel = (*vel + k_vel * innov).clamp(-vel_limit, vel_limit);
+        let old_p_pos = *p_pos;
+        let old_p_cov = *p_cov;
+        *p_pos = ((1.0 - k_pos) * old_p_pos).max(1e-6);
+        *p_cov = (1.0 - k_pos) * old_p_cov;
+        *p_vel = (*p_vel - k_vel * old_p_cov).max(1e-6);
+    }
+
+    fn predict(&mut self, cam_dx: f32, cam_dy: f32, missed: usize) {
+        let damp = if missed > 0 { 0.85 } else { 1.0 };
+        Self::predict_axis(
+            &mut self.x,
+            &mut self.vx,
+            &mut self.px_pos,
+            &mut self.px_vel,
+            &mut self.px_cov,
+            cam_dx,
+            damp,
+        );
+        Self::predict_axis(
+            &mut self.y,
+            &mut self.vy,
+            &mut self.py_pos,
+            &mut self.py_vel,
+            &mut self.py_cov,
+            cam_dy,
+            damp,
+        );
+    }
+
+    fn update(&mut self, meas_x: f32, meas_y: f32, r_meas: f32, vel_limit: f32) {
+        Self::update_axis(
+            &mut self.x,
+            &mut self.vx,
+            &mut self.px_pos,
+            &mut self.px_vel,
+            &mut self.px_cov,
+            meas_x,
+            r_meas,
+            vel_limit,
+        );
+        Self::update_axis(
+            &mut self.y,
+            &mut self.vy,
+            &mut self.py_pos,
+            &mut self.py_vel,
+            &mut self.py_cov,
+            meas_y,
+            r_meas,
+            vel_limit,
+        );
+    }
+}
+
+const MAX_APPEARANCE_BANK: usize = 4;
+
 #[derive(Clone)]
 struct PlayerSignature {
     anchor_upper: [f32; 64],
@@ -1084,6 +1206,7 @@ struct PlayerSignature {
     running_upper: [f32; 64],
     running_lower: [f32; 64],
     running_spatial: SpatialPatchTemplate,
+    bank: Vec<SpatialPatchTemplate>,
 }
 
 fn build_player_signature(
@@ -1101,7 +1224,31 @@ fn build_player_signature(
         anchor_spatial: spatial.clone(),
         running_upper: upper,
         running_lower: lower,
-        running_spatial: spatial,
+        running_spatial: spatial.clone(),
+        bank: vec![spatial],
+    }
+}
+
+fn template_ncc(a: &SpatialPatchTemplate, b: &SpatialPatchTemplate) -> f32 {
+    let mut cr = a.r;
+    let mut cg = a.g;
+    let mut cb = a.b;
+    let nr = channel_ncc(&mut cr, &b.r, b.r_std);
+    let ng = channel_ncc(&mut cg, &b.g, b.g_std);
+    let nb = channel_ncc(&mut cb, &b.b, b.b_std);
+    ((nr + ng + nb) / 3.0).clamp(0.0, 1.0)
+}
+
+fn maybe_push_appearance_bank(bank: &mut Vec<SpatialPatchTemplate>, fresh: &SpatialPatchTemplate) {
+    if bank.len() >= MAX_APPEARANCE_BANK {
+        return;
+    }
+    let max_sim = bank
+        .iter()
+        .map(|existing| template_ncc(fresh, existing))
+        .fold(0.0f32, f32::max);
+    if max_sim < 0.72 {
+        bank.push(fresh.clone());
     }
 }
 
@@ -1137,7 +1284,14 @@ fn score_appearance(
     let color_sim = (0.65 * upper_sim + 0.35 * lower_sim).clamp(0.0, 1.0);
     let ncc_anchor = compute_spatial_ncc(rgb, frame_w, frame_h, det, &sig.anchor_spatial);
     let ncc_running = compute_spatial_ncc(rgb, frame_w, frame_h, det, &sig.running_spatial);
-    let spatial_sim = (0.35 * ncc_anchor + 0.65 * ncc_running).clamp(0.0, 1.0);
+    let best_bank = sig
+        .bank
+        .iter()
+        .map(|t| compute_spatial_ncc(rgb, frame_w, frame_h, det, t))
+        .fold(0.0f32, f32::max);
+    let spatial_sim = (0.35 * ncc_anchor + 0.65 * ncc_running)
+        .max(0.85 * best_bank)
+        .clamp(0.0, 1.0);
     (color_sim, spatial_sim)
 }
 
@@ -1926,6 +2080,7 @@ fn track_floor_anchor_by_camera_pan(
     smooth_keyframes_zero_phase(out, 0.55)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn track_one_direction(
     session: &mut Session,
     frames: &[(f64, Vec<u8>)],
@@ -1940,14 +2095,18 @@ fn track_one_direction(
     init_sig: &PlayerSignature,
     anchor_mode: &str,
     goal_hint: Option<(usize, f32, f32)>,
+    initial_peers: &[DetectedObject],
 ) -> Result<(Vec<(usize, TrackingKeyframeDto)>, usize, usize, usize), String> {
     let mut kfs = Vec::new();
     let mut last_box = init_box.clone();
     let mut prev_idx = anchor_idx;
-    let mut vx = 0.0f32;
-    let mut vy = 0.0f32;
+    let mut kf2d = Kalman2D::new(init_box.foot_x, init_box.foot_y);
     let mut sig = init_sig.clone();
-    let mut distractors: Vec<(DetectedObject, f32, f32)> = Vec::new();
+    let mut distractors: Vec<(DetectedObject, f32, f32)> = initial_peers
+        .iter()
+        .take(6)
+        .map(|b| (b.clone(), 0.0, 0.0))
+        .collect();
     let mut missed = 0usize;
     let mut matched_ai = 0usize;
     let mut fallback_hits = 0usize;
@@ -2003,20 +2162,21 @@ fn track_one_direction(
         }
         prev_idx = idx;
 
-        let mut step_dx = cam_dx + vx;
-        let mut step_dy = cam_dy + vy;
+        kf2d.predict(cam_dx, cam_dy, missed);
+        let mut pred_fx = kf2d.x;
+        let mut pred_fy = kf2d.y;
         if let Some((_goal_idx, gx, gy)) = goal_hint {
             let rem = indices.len().saturating_sub(pos_i);
             if rem >= 1 {
                 let (curr_ax, curr_ay) = box_anchor_point(&last_box, anchor_mode);
-                let nudge_x = (gx - curr_ax as f32) / (rem as f32);
-                let nudge_y = (gy - curr_ay as f32) / (rem as f32);
-                step_dx = step_dx * 0.88 + nudge_x * 0.12;
-                step_dy = step_dy * 0.88 + nudge_y * 0.12;
+                let target_x = last_box.foot_x + (gx - curr_ax as f32) / (rem as f32);
+                let target_y = last_box.foot_y + (gy - curr_ay as f32) / (rem as f32);
+                pred_fx = pred_fx * 0.88 + target_x * 0.12;
+                pred_fy = pred_fy * 0.88 + target_y * 0.12;
             }
         }
 
-        let pred_box = shift_box(&last_box, step_dx, step_dy);
+        let pred_box = shift_box(&last_box, pred_fx - last_box.foot_x, pred_fy - last_box.foot_y);
         let pred_distractors: Vec<(f32, f32)> = distractors
             .iter()
             .map(|(db, dvx, dvy)| (db.foot_x + cam_dx + dvx, db.foot_y + cam_dy + dvy))
@@ -2086,11 +2246,7 @@ fn track_one_direction(
 
         if let Some((det_idx, mut det, score, color_sim, spatial_sim, dist)) = best_det {
             if score >= 0.46 {
-                let dt_frames = (missed + 1) as f32;
-                let raw_vx = ((det.foot_x - last_box.foot_x) - cam_dx) / dt_frames;
-                let raw_vy = ((det.foot_y - last_box.foot_y) - cam_dy) / dt_frames;
-                vx = (0.45 * vx + 0.55 * raw_vx).clamp(-0.085, 0.085);
-                vy = (0.45 * vy + 0.55 * raw_vy).clamp(-0.085, 0.085);
+                kf2d.update(det.foot_x, det.foot_y, 0.00018, 0.085);
 
                 // Damp box-size jitter while keeping detected foot anchor crisp
                 let smooth_w = (0.65 * last_box.w + 0.35 * det.w).clamp(0.01, 0.5);
@@ -2113,6 +2269,7 @@ fn track_one_direction(
                     }
                     let fresh_sp = extract_spatial_template(rgb, frame_w, frame_h, &last_box);
                     blend_spatial_template(&mut sig.running_spatial, &fresh_sp, 0.15);
+                    maybe_push_appearance_bank(&mut sig.bank, &fresh_sp);
                 }
 
                 distractors = refresh_distractors(
@@ -2140,10 +2297,7 @@ fn track_one_direction(
         if let Some((fb_box, _score)) =
             local_spatial_ncc_fallback_search(rgb, frame_w, frame_h, &pred_box, &sig, 0.045)
         {
-            let raw_vx = (fb_box.foot_x - last_box.foot_x) - cam_dx;
-            let raw_vy = (fb_box.foot_y - last_box.foot_y) - cam_dy;
-            vx = (0.45 * vx + 0.55 * raw_vx).clamp(-0.055, 0.055);
-            vy = (0.45 * vy + 0.55 * raw_vy).clamp(-0.055, 0.055);
+            kf2d.update(fb_box.foot_x, fb_box.foot_y, 0.0006, 0.055);
             last_box = fb_box;
             missed = 0;
             fallback_hits += 1;
@@ -2166,9 +2320,7 @@ fn track_one_direction(
         if missed > 14 {
             break;
         }
-        vx *= 0.82;
-        vy *= 0.82;
-        last_box = shift_box(&last_box, cam_dx + vx, cam_dy + vy);
+        last_box = pred_box;
     }
 
     Ok((kfs, matched_ai, fallback_hits, cam_pan_frames))
@@ -2248,6 +2400,7 @@ fn track_anchor_bidirectional_on_loaded_frames(
     anchor_h: Option<f64>,
     anchor_mode: &str,
     dir_mode: &str,
+    initial_peers: &[DetectedObject],
 ) -> Result<(Vec<TrackingKeyframeDto>, usize, usize, usize, DetectedObject), String> {
     let (anchor_t, anchor_rgb) = &frames[anchor_idx];
     let anchor_box = resolve_anchor_box_for_frame(
@@ -2277,6 +2430,7 @@ fn track_anchor_bidirectional_on_loaded_frames(
         &anchor_sig,
         anchor_mode,
         None,
+        initial_peers,
     )?;
 
     let (bwd_kfs, bwd_ai, bwd_fb, bwd_pan) = if dir_mode == "forward" {
@@ -2297,6 +2451,7 @@ fn track_anchor_bidirectional_on_loaded_frames(
             &anchor_sig,
             anchor_mode,
             None,
+            initial_peers,
         )?;
         kfs.reverse();
         (kfs, ai, fb, pan)
@@ -2356,11 +2511,11 @@ fn track_single_player_onnx_blocking(
     let frame_w = 1280u32;
     let frame_h = 720u32;
     let default_fps = if (end_sec - start_sec) > 10.0 {
-        10.0
+        15.0
     } else {
-        12.0
+        18.0
     };
-    let sample_fps = fps.unwrap_or(default_fps).clamp(6.0, 18.0);
+    let sample_fps = fps.unwrap_or(default_fps).clamp(6.0, 24.0);
     let frames = ffmpeg::extract_rgb_frames(
         &input_path,
         start_sec,
@@ -2400,6 +2555,7 @@ fn track_single_player_onnx_blocking(
                 anchor_h,
                 mode,
                 dir_mode,
+                &[],
             )?;
 
         Ok(SinglePlayerTrackResult {
@@ -2438,8 +2594,8 @@ pub async fn track_multi_points_onnx(
         let frame_w = 1280u32;
         let frame_h = 720u32;
         let span = (end_sec - start_sec).max(0.5);
-        let default_fps = if span > 10.0 { 8.0 } else { 10.0 };
-        let sample_fps = fps.unwrap_or(default_fps).clamp(5.0, 14.0);
+        let default_fps = if span > 10.0 { 12.0 } else { 15.0 };
+        let sample_fps = fps.unwrap_or(default_fps).clamp(5.0, 20.0);
         let frames = ffmpeg::extract_rgb_frames(
             &input_path,
             start_sec,
@@ -2462,10 +2618,11 @@ pub async fn track_multi_points_onnx(
         let anchor_idx = find_closest_frame_idx(&frames, anchor_sec);
 
         with_yolox_session(&model_path, |session, in_w, in_h| {
-            let mut tracks = Vec::with_capacity(anchors.len());
-            for (index, a) in anchors.iter().enumerate() {
+            // Pre-resolve player anchor boxes on anchor_idx so adjacent points pre-seed each other as distractors
+            let mut resolved_boxes: Vec<Option<DetectedObject>> = Vec::with_capacity(anchors.len());
+            for a in &anchors {
                 if floor_hybrid && a.w.is_none() {
-                    let exact_player = find_player_box_at_anchor(
+                    let exact = find_player_box_at_anchor(
                         session,
                         &frames[anchor_idx].1,
                         frame_w,
@@ -2479,25 +2636,53 @@ pub async fn track_multi_points_onnx(
                         mode,
                         0.045,
                     )?;
-                    if exact_player.is_none() {
-                        let kfs = track_floor_anchor_by_camera_pan(
-                            &frames,
-                            &luma_grids,
-                            anchor_idx,
-                            a.x,
-                            a.y,
-                            dir_mode,
-                        );
-                        let count = kfs.len();
-                        tracks.push(MultiPointTrackItemResult {
-                            index,
-                            keyframes: kfs,
-                            matched_ai_frames: 0,
-                            fallback_frames: count,
-                        });
-                        continue;
-                    }
+                    resolved_boxes.push(exact);
+                } else {
+                    let box_opt = resolve_anchor_box_for_frame(
+                        session,
+                        &frames[anchor_idx].1,
+                        frame_w,
+                        frame_h,
+                        in_w,
+                        in_h,
+                        a.x,
+                        a.y,
+                        a.w,
+                        a.h,
+                        mode,
+                    )
+                    .ok();
+                    resolved_boxes.push(box_opt);
                 }
+            }
+
+            let mut tracks = Vec::with_capacity(anchors.len());
+            for (index, a) in anchors.iter().enumerate() {
+                if floor_hybrid && a.w.is_none() && resolved_boxes[index].is_none() {
+                    let kfs = track_floor_anchor_by_camera_pan(
+                        &frames,
+                        &luma_grids,
+                        anchor_idx,
+                        a.x,
+                        a.y,
+                        dir_mode,
+                    );
+                    let count = kfs.len();
+                    tracks.push(MultiPointTrackItemResult {
+                        index,
+                        keyframes: kfs,
+                        matched_ai_frames: 0,
+                        fallback_frames: count,
+                    });
+                    continue;
+                }
+
+                let peers: Vec<DetectedObject> = resolved_boxes
+                    .iter()
+                    .enumerate()
+                    .filter(|(pi, _)| *pi != index)
+                    .filter_map(|(_, ob)| ob.clone())
+                    .collect();
 
                 let (smoothed, matched_ai, fallback_fb, _pan, _box) =
                     track_anchor_bidirectional_on_loaded_frames(
@@ -2515,6 +2700,7 @@ pub async fn track_multi_points_onnx(
                         a.h,
                         mode,
                         dir_mode,
+                        &peers,
                     )?;
                 tracks.push(MultiPointTrackItemResult {
                     index,
@@ -2770,6 +2956,7 @@ fn track_guided_anchors_onnx_blocking(
                 &first_pin.sig,
                 mode,
                 None,
+                &[],
             )?;
             bwd_kfs.reverse();
             total_ai += ai;
@@ -2802,6 +2989,7 @@ fn track_guided_anchors_onnx_blocking(
                     &pa.sig,
                     mode,
                     Some((pb.idx, pb.x as f32, pb.y as f32)),
+                    &[],
                 )?;
                 total_ai += ai1;
                 total_fb += fb1;
@@ -2825,6 +3013,7 @@ fn track_guided_anchors_onnx_blocking(
                     &pb.sig,
                     mode,
                     Some((pa.idx, pa.x as f32, pa.y as f32)),
+                    &[],
                 )?;
                 total_ai += ai2;
                 total_fb += fb2;
@@ -2866,6 +3055,7 @@ fn track_guided_anchors_onnx_blocking(
                 &last_pin.sig,
                 mode,
                 None,
+                &[],
             )?;
             total_ai += ai;
             total_fb += fb;
@@ -2930,7 +3120,7 @@ fn run_multi_player_tracking_onnx_blocking(
 
     let frame_w = 1280u32;
     let frame_h = 720u32;
-    let sample_fps = fps.unwrap_or(10.0).clamp(2.0, 20.0);
+    let sample_fps = fps.unwrap_or(15.0).clamp(2.0, 24.0);
     let frames = ffmpeg::extract_rgb_frames(
         &input_path,
         start_sec,
@@ -3553,5 +3743,61 @@ mod tests {
 
         let threads = recommended_onnx_intra_threads();
         assert!(threads >= 1 && threads <= 4);
+    }
+
+    #[test]
+    fn test_kalman2d_tracks_cutback_and_recovers_occlusion() {
+        let mut kf = Kalman2D::new(0.20, 0.50);
+        // Move right steadily with pan
+        for i in 1..=6 {
+            kf.predict(0.005, 0.0, 0);
+            kf.update(0.20 + i as f32 * 0.025, 0.50, 0.00018, 0.085);
+        }
+        assert!(kf.vx > 0.012, "Kalman vx should learn rightward motion: {}", kf.vx);
+        // 3 occluded frames coast along velocity then damp smoothly
+        let pre_x = kf.x;
+        for m in 1..=3 {
+            kf.predict(0.005, 0.0, m);
+        }
+        assert!(kf.x > pre_x + 0.03, "Kalman should coast forward during brief occlusion");
+        // Cutback reversal left
+        for _ in 1..=6 {
+            kf.predict(0.0, 0.0, 0);
+            let target = kf.x - 0.022;
+            kf.update(target, 0.50, 0.00018, 0.085);
+        }
+        assert!(kf.vx < -0.005, "Kalman vx should reverse on cutback: {}", kf.vx);
+    }
+
+    #[test]
+    fn test_appearance_bank_preserves_diverse_angles() {
+        let mk_tmpl = |phase: f32| {
+            let mut r = [0.0f32; SPATIAL_LEN];
+            let mut g = [0.0f32; SPATIAL_LEN];
+            let mut b = [0.0f32; SPATIAL_LEN];
+            for i in 0..SPATIAL_LEN {
+                let x = i as f32 * 0.35 + phase;
+                r[i] = x.sin();
+                g[i] = (x * 1.3 + 0.7).cos();
+                b[i] = (x * 0.7 - 0.5).sin();
+            }
+            let r_std = zero_mean_and_std(&mut r);
+            let g_std = zero_mean_and_std(&mut g);
+            let b_std = zero_mean_and_std(&mut b);
+            SpatialPatchTemplate { r, g, b, r_std, g_std, b_std }
+        };
+        let t0 = mk_tmpl(0.0);
+        let t_dup = mk_tmpl(0.05);
+        let t1 = mk_tmpl(2.1);
+        let t2 = mk_tmpl(4.2);
+        let t3 = mk_tmpl(6.0);
+        let mut bank = vec![t0];
+        maybe_push_appearance_bank(&mut bank, &t_dup);
+        assert_eq!(bank.len(), 1, "Near-duplicate pose should not fill bank");
+        maybe_push_appearance_bank(&mut bank, &t1);
+        maybe_push_appearance_bank(&mut bank, &t2);
+        maybe_push_appearance_bank(&mut bank, &t3);
+        maybe_push_appearance_bank(&mut bank, &mk_tmpl(8.1));
+        assert!(bank.len() >= 2 && bank.len() <= MAX_APPEARANCE_BANK);
     }
 }

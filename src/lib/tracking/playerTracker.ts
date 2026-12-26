@@ -1,6 +1,7 @@
 // Visual Single-Player Auto-Tracking Engine (Coarse-to-Fine NCC + Color Histogram)
 // Used for interactive "Track Elemen Ini" in TelestrationStudio
-import type { DrawingElement, Point2D, TrackingKeyframe } from '$lib/types';
+import type { DrawingElement, Point2D, TemporalCalibrationFrame, TrackingKeyframe } from '$lib/types';
+import { isCourtAnchorableTool } from '$lib/pitch/homographyCalibration';
 
 export interface BoundingBox {
   x: number; // normalized 0..1 (top-left)
@@ -471,8 +472,16 @@ export function getElementLifespanOpacity(
 export function hasAnimatedTelestration(
   drawings: DrawingElement[],
   clipStart?: number,
-  clipEnd?: number
+  clipEnd?: number,
+  courtCalibrationFrames?: TemporalCalibrationFrame[] | null
 ): boolean {
+  if (
+    courtCalibrationFrames &&
+    courtCalibrationFrames.length > 1 &&
+    drawings.some((d) => d.lockToCourt !== false && isCourtAnchorableTool(d.type) && !(d.keyframes?.length))
+  ) {
+    return true;
+  }
   return drawings.some((d) => {
     if (d.type === 'timer-overlay') return true;
     if ((d.keyframes?.length ?? 0) > 1) return true;

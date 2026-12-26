@@ -2,12 +2,14 @@
   import { invoke } from '@tauri-apps/api/core';
   import { projectStore, isTauriDesktop } from '$lib/stores/projectStore.svelte';
   import { renderDrawingsToDataUrl } from '$lib/export/telestrationRenderer';
+  import { resolveClipHomographyAtTime } from '$lib/pitch/homographyCalibration';
   import { hasAnimatedTelestration } from '$lib/tracking/playerTracker';
   import {
     getEffectiveFreezeStopsForTag,
     toSpeedSegmentsExportPayload,
     estimateClipRenderedDuration,
     burnAnimatedTelestrationPipe,
+    prepareClipAiSilhouetteMasks,
     type FreezeStopExportPayload,
   } from '$lib/export/freezeStops';
   import { buildWatermarkExportPayload } from '$lib/export/watermark';
@@ -171,13 +173,45 @@
           clip.freezeTimestamp ??
           (clip.startTime + clip.endTime) / 2;
 
+        const clipDur = Math.max(0.2, clip.endTime - clip.startTime);
+        const waOverlayFps = clipDur <= 15 ? 20 : 15;
+        const isAnimated =
+          hasDrawings &&
+          (hasAnimatedTelestration(
+            drawings,
+            clip.startTime,
+            clip.endTime,
+            clip.courtCalibrationFrames
+          ) ||
+            effectiveStops.length === 0);
+        const waSilCtx = hasDrawings
+          ? await prepareClipAiSilhouetteMasks({
+              inputPath: projectStore.videoFilePath,
+              startTime: clip.startTime,
+              endTime: clip.endTime,
+              drawings,
+              chromaConfig: projectStore.chromaFloorConfig,
+              isAnimated,
+              overlayFps: waOverlayFps,
+              freezeStops: effectiveStops,
+              hasCourtPanning: (clip.courtCalibrationFrames?.length ?? 0) > 1,
+              onStatus: (m) => {
+                statusMessage = `Klip ${i + 1}/${playerClips.length}: ${m}`;
+              },
+            })
+          : { getMaskAtTime: () => null, maskCount: 0 };
+
         const freezeStopsPayload: FreezeStopExportPayload[] = effectiveStops.map((st) => ({
           time: st.time,
           duration: st.duration,
           overlay_base64:
             hasDrawings || hasSubtitle
               ? renderDrawingsToDataUrl(drawings, 1280, 720, st.time, {
+                  homographyResult: resolveClipHomographyAtTime(clip, st.time),
+                  courtCalibrationFrames: clip.courtCalibrationFrames ?? null,
+                  courtCalibrationAnchorTime: clip.courtCalibrationAnchorTime ?? null,
                   chromaConfig: projectStore.chromaFloorConfig,
+                  silhouetteMask: waSilCtx.getMaskAtTime(st.time),
                   clipStartTime: clip.startTime,
                   clipEndTime: clip.endTime,
                   subtitleText: clip.voiceoverTranscript,
@@ -190,11 +224,8 @@
 
         const voiceoverBase64 = includeTelestrationAndVoice ? (clip.voiceoverAudioBase64 || null) : null;
         const speedSegmentsPayload = toSpeedSegmentsExportPayload(clip);
-        const isAnimated =
-          hasDrawings && hasAnimatedTelestration(drawings, clip.startTime, clip.endTime);
 
         if (isAnimated) {
-          const clipDur = Math.max(0.2, clip.endTime - clip.startTime);
           const zoomTarget = drawings.find((d) => d.cameraZoomTarget)?.cameraZoomTarget;
           await burnAnimatedTelestrationPipe({
             inputPath: projectStore.videoFilePath,
@@ -203,7 +234,7 @@
             durationSec: clipDur,
             overlayWidth: 1280,
             overlayHeight: 720,
-            overlayFps: clipDur <= 15 ? 15 : 12,
+            overlayFps: waOverlayFps,
             targetHeight: 720,
             freezeSec,
             pauseDuration: effectiveStops[0]?.duration ?? clip.pauseDuration ?? 3.0,
@@ -221,8 +252,12 @@
               voiceoverTranscript: clip.voiceoverTranscript,
               subtitleCues: clip.subtitleCues,
               burnSubtitle: clip.burnSubtitle,
+              courtCalibrationPoints: clip.courtCalibrationPoints,
+              courtCalibrationFrames: clip.courtCalibrationFrames,
+              courtCalibrationAnchorTime: clip.courtCalibrationAnchorTime,
             },
             chromaConfig: projectStore.chromaFloorConfig,
+            getSilhouetteMaskAtTime: waSilCtx.getMaskAtTime,
           });
         } else {
           await invoke<string>('export_whatsapp_clip_ffmpeg', {

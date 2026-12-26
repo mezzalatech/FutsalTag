@@ -1,4 +1,4 @@
-# ARF FutsalTag (`v0.4.0`)
+# ARF FutsalTag (`v0.4.1`)
 
 **Aplikasi Desktop Analisis Video Pertandingan Futsal, Telestrasi Broadcast AI & Papan Taktik Interaktif (Windows & macOS — 100% Offline Bundle)**
 
@@ -29,9 +29,9 @@ ARF FutsalTag dibangun menggunakan **Tauri v2 (Rust)**, **Svelte 5 (Runes & Type
 - **17+ Alat Gambar Taktis:** *3D Spotlight*, *Panah Lengkung / Operan / Lari / Dribble*, *Panah Parabolik 3D*, *Lingkaran Pemain (#)*, *Garis Formasi (Player Link)*, *Bayangan Pemain (Ghost)*, *Zona Taktik (Arsir Dinamis)*, *3D Wall Barrier (Dinding Blok)*, *Radar Visi (FOV)*, *Area Kompak Tim (Hull)*, *Garis Jarak (Meter)*, *Sudut Passing (Angle)*, *Kecepatan Lari (km/h)*, *Timer Transisi (4s)*, *2D Mini Radar Peta*, *Lensa Zoom (Magnifier)*, *Silang Taktik*, *Catatan Teks*, dan *Marker Bebas*.
 - **Pratinjau *Live*, Warna Tool, Preset Gaya & Efek Broadcast:** Titik dan garis pratinjau mengikuti kursor sejak klik pertama; dilengkapi **Kustomisasi Warna Tool** (swatch & color picker), **Preset Gaya Telestrasi (1-Klik)** (3 bawaan + simpan/hapus preset kustom), **Undo/Redo 40 langkah** (`Cmd/Ctrl+Z`, `Cmd+Shift+Z` / `Ctrl+Y`), efek **Motion Comet Trail**, **3D Puddle Ripple**, pola **Hatched Zone**, *Multi Freeze-Frame Stops*, dan *Voiceover + Transkrip Whisper Offline*.
 - **Hybrid AI Tracking & Kalibrasi $40\text{m} \times 20\text{m}$:**
-  - Kalibrasi lapangan **Homography DLT 4-Titik** untuk pengukuran meter riil & luas area kompak ($m^2$).
-  - Deteksi pemain lokal (**`YOLO26-S`** via ONNX Runtime GPU — CoreML di macOS / DirectML di Windows dengan fallback CPU) dipadukan dengan Spatial NCC, **Shared-Frame Multi-Point Tracking** (termasuk mode *hybrid* pemain/lantai kamera untuk *Zona Taktik*), serta segmentasi siluet pemain (`u2netp.onnx`) & *Chroma-Key* lantai.
-  - Pembakaran grafis & animasi keyframe langsung ke MP4 melalui FFmpeg **direct binary RGBA pipe** (tanpa PNG per frame), hardware-accelerated video decode (`videotoolbox` / `d3d11va`), dan encoding (`h264_nvenc` / `h264_videotoolbox` / `libx264`).
+  - Kalibrasi lapangan **Homography DLT 4-Titik** untuk pengukuran meter riil, luas area kompak ($m^2$), **3D Depth Perspective Scaling**, dan **Kunci Gambar Lantai ke Kamera Panning** (homography temporal tersimpan per klip sehingga zona/panah/dinding statis ikut bergerak saat kamera siaran bergeser).
+  - Deteksi pemain lokal (**`YOLO26-S`** via ONNX Runtime GPU — CoreML di macOS / DirectML di Windows dengan fallback CPU) dipadukan dengan **`Kalman2D`**, **4-slot *Multi-Angle Appearance Bank***, *Peer-Box Pre-Seeding*, Spatial NCC, **Shared-Frame Multi-Point Tracking** (`15–18 FPS`), serta segmentasi siluet pemain 1-pass **`YOLO26-S Seg` (`yolo26s-seg.onnx`, `15 FPS`, fallback `u2netp.onnx`)** & *Chroma-Key* lantai yang konsisten di Studio Telestrasi, **Presentasi `9:16` / `16:9`**, Quick Export, Batch Export, dan WhatsApp.
+  - Pembakaran grafis & animasi keyframe langsung ke MP4 melalui FFmpeg **direct binary RGBA pipe** (`25–30 FPS`, tanpa PNG per frame), hardware-accelerated video decode (`videotoolbox` / `d3d11va`), dan encoding (`h264_nvenc` / `h264_videotoolbox` / `libx264`).
 
 ### 4. Playlist, Studio Presentasi, Ekspor Multi-Format & Papan Taktik 2D
 - **3 Mode Ekspor Video + Bingkai Vertikal `9:16 Reels`:** Gabung jadi 1 video utuh, klip terpisah, atau dikelompokkan per folder kategori aksi di `1080p`/`720p`, **Ekspor Paket WhatsApp (<15 MB per pemain)**, serta **Bingkai Vertikal 9:16 Pro Futsal yang bisa dikustomisasi** dengan **Preset Template 9:16 (1-Klik)** (3 bawaan + simpan/hapus kustom, teks brand, logo header, ID Instagram & TikTok, judul klip otomatis/manual, mode Zoom 4:5 atau Utuh 16:9, serta fokus crop **Auto AI / Kiri / Tengah / Kanan** + live mini-preview) di Presentasi maupun Quick Export.
@@ -42,7 +42,7 @@ ARF FutsalTag dibangun menggunakan **Tauri v2 (Rust)**, **Svelte 5 (Runes & Type
 
 ## Tech Stack
 - **Desktop & Media Engine:** Tauri v2 (Rust) + FFmpeg & FFprobe + `rust_xlsxwriter`
-- **AI Offline:** `ort` (ONNX Runtime) dengan `yolo26s.onnx` (CoreML / DirectML), `u2netp.onnx`, dan `whisper-cli` (`ggml-base-q5_1.bin`)
+- **AI Offline:** `ort` (ONNX Runtime) dengan `yolo26s.onnx` & `yolo26s-seg.onnx` (CoreML / DirectML), fallback `u2netp.onnx`, dan `whisper-cli` (`ggml-base-q5_1.bin`)
 - **Frontend:** Svelte 5 (Runes), SvelteKit (`adapter-static`), TypeScript, Vite
 
 ---

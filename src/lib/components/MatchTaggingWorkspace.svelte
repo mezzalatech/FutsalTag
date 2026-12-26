@@ -9,11 +9,13 @@
   } from "$lib/stores/projectStore.svelte";
   import { exportMomenBoardJson } from "$lib/tagging/momenBoards";
   import { renderDrawingsToDataUrl } from "$lib/export/telestrationRenderer";
+  import { resolveClipHomographyAtTime } from "$lib/pitch/homographyCalibration";
   import { hasAnimatedTelestration } from "$lib/tracking/playerTracker";
   import {
     getEffectiveFreezeStopsForTag,
     toSpeedSegmentsExportPayload,
     burnAnimatedTelestrationPipe,
+    prepareClipAiSilhouetteMasks,
     type FreezeStopExportPayload,
   } from "$lib/export/freezeStops";
   import { buildWatermarkExportPayload } from "$lib/export/watermark";
@@ -1124,13 +1126,41 @@
             effectiveStops[0]?.time ??
             tag.freezeTimestamp ??
             (tag.startTime + tag.endTime) / 2;
+          const isAnimated =
+            hasDrawings &&
+            (hasAnimatedTelestration(
+              tag.drawings || [],
+              tag.startTime,
+              tag.endTime,
+              tag.courtCalibrationFrames,
+            ) ||
+              effectiveStops.length === 0);
+          const batchOverlayFps = clipDur <= 15 ? 25 : 20;
+          const batchSilCtx = hasDrawings
+            ? await prepareClipAiSilhouetteMasks({
+                inputPath: path,
+                startTime: tag.startTime,
+                endTime: tag.endTime,
+                drawings: tag.drawings || [],
+                chromaConfig: projectStore.chromaFloorConfig,
+                isAnimated,
+                overlayFps: batchOverlayFps,
+                freezeStops: effectiveStops,
+                hasCourtPanning: (tag.courtCalibrationFrames?.length ?? 0) > 1,
+                onStatus: (m) => notifyUser(`Ekspor massal ${i + 1}/${targets.length}: ${m}`),
+              })
+            : { getMaskAtTime: () => null, maskCount: 0 };
           const freezeStopsPayload: FreezeStopExportPayload[] =
             effectiveStops.map((st) => ({
               time: st.time,
               duration: st.duration,
               overlay_base64: hasDrawings
                 ? renderDrawingsToDataUrl(tag.drawings || [], 1280, 720, st.time, {
+                    homographyResult: resolveClipHomographyAtTime(tag, st.time),
+                    courtCalibrationFrames: tag.courtCalibrationFrames ?? null,
+                    courtCalibrationAnchorTime: tag.courtCalibrationAnchorTime ?? null,
                     chromaConfig: projectStore.chromaFloorConfig,
+                    silhouetteMask: batchSilCtx.getMaskAtTime(st.time),
                     clipStartTime: tag.startTime,
                     clipEndTime: tag.endTime,
                     subtitleText: tag.voiceoverTranscript,
@@ -1140,8 +1170,6 @@
                   }) || null
                 : null,
             }));
-          const isAnimated =
-            hasDrawings && hasAnimatedTelestration(tag.drawings || [], tag.startTime, tag.endTime);
           if (isAnimated) {
             await burnAnimatedTelestrationPipe({
               inputPath: path,
@@ -1150,7 +1178,7 @@
               durationSec: clipDur,
               overlayWidth: 1280,
               overlayHeight: 720,
-              overlayFps: clipDur <= 15 ? 15 : 12,
+              overlayFps: batchOverlayFps,
               targetHeight: 720,
               freezeSec,
               pauseDuration:
@@ -1166,6 +1194,7 @@
               watermark: watermarkPayload,
               tag,
               chromaConfig: projectStore.chromaFloorConfig,
+              getSilhouetteMaskAtTime: batchSilCtx.getMaskAtTime,
             });
           } else {
             await invoke<string>("burn_telestration_clip_ffmpeg", {
@@ -1301,6 +1330,30 @@
           effectiveStops[0]?.time ??
           tag.freezeTimestamp ??
           (tag.startTime + tag.endTime) / 2;
+        const isAnimated =
+          hasDrawings &&
+          (hasAnimatedTelestration(
+            tag.drawings || [],
+            tag.startTime,
+            tag.endTime,
+            tag.courtCalibrationFrames,
+          ) ||
+            effectiveStops.length === 0);
+        const qeOverlayFps = clipDur <= 15 ? 25 : 20;
+        const qeSilCtx = hasDrawings
+          ? await prepareClipAiSilhouetteMasks({
+              inputPath: path,
+              startTime: tag.startTime,
+              endTime: tag.endTime,
+              drawings: tag.drawings || [],
+              chromaConfig: projectStore.chromaFloorConfig,
+              isAnimated,
+              overlayFps: qeOverlayFps,
+              freezeStops: effectiveStops,
+              hasCourtPanning: (tag.courtCalibrationFrames?.length ?? 0) > 1,
+              onStatus: (m) => notifyUser(m),
+            })
+          : { getMaskAtTime: () => null, maskCount: 0 };
         const freezeStopsPayload: FreezeStopExportPayload[] =
           effectiveStops.map((st) => ({
             time: st.time,
@@ -1313,7 +1366,11 @@
                     renderH,
                     st.time,
                     {
+                      homographyResult: resolveClipHomographyAtTime(tag, st.time),
+                      courtCalibrationFrames: tag.courtCalibrationFrames ?? null,
+                      courtCalibrationAnchorTime: tag.courtCalibrationAnchorTime ?? null,
                       chromaConfig: projectStore.chromaFloorConfig,
+                      silhouetteMask: qeSilCtx.getMaskAtTime(st.time),
                       clipStartTime: tag.startTime,
                       clipEndTime: tag.endTime,
                       subtitleText: tag.voiceoverTranscript,
@@ -1324,8 +1381,6 @@
                   ) || null
                 : null,
           }));
-        const isAnimated =
-          hasDrawings && hasAnimatedTelestration(tag.drawings || [], tag.startTime, tag.endTime);
         if (isAnimated) {
           const animW = Math.min(renderW, 1280);
           const animH = Math.min(renderH, 720);
@@ -1336,7 +1391,7 @@
             durationSec: clipDur,
             overlayWidth: animW,
             overlayHeight: animH,
-            overlayFps: clipDur <= 15 ? 15 : 12,
+            overlayFps: qeOverlayFps,
             targetHeight,
             freezeSec,
             pauseDuration:
@@ -1352,6 +1407,7 @@
             watermark: passWatermark,
             tag,
             chromaConfig: projectStore.chromaFloorConfig,
+            getSilhouetteMaskAtTime: qeSilCtx.getMaskAtTime,
           });
         } else {
           await invoke<string>("burn_telestration_clip_ffmpeg", {

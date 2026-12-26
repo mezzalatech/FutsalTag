@@ -59,6 +59,8 @@
     calculatePitchCalibration,
     drawCalibratedCourtOverlay,
     interpolateCalibrationAtTime,
+    isCourtAnchorableTool,
+    resolveCourtPanningPoints,
     type PitchCalibrationPoints,
   } from "$lib/pitch/homographyCalibration";
   import {
@@ -213,6 +215,10 @@
       freezeStops,
       speedSegments,
       appendCleanReplay,
+      isPitchCalibrated,
+      calibrationPoints: isPitchCalibrated ? calibrationPoints : null,
+      temporalCalibrationFrames: isPitchCalibrated ? temporalCalibrationFrames : [],
+      courtCalibrationAnchorTime: isPitchCalibrated ? courtCalibrationAnchorTime : null,
     });
   }
 
@@ -236,6 +242,10 @@
       freezeStops,
       speedSegments,
       appendCleanReplay,
+      isPitchCalibrated,
+      calibrationPoints,
+      temporalCalibrationFrames,
+      courtCalibrationAnchorTime,
     ];
     if (!activeClip || activeClip.id !== loadedClipId) return;
     if (projectStore.hasUnsavedChanges) {
@@ -382,6 +392,7 @@
   });
   let activeCornerDrag = $state<"tl" | "tr" | "br" | "bl" | null>(null);
   let temporalCalibrationFrames = $state<TemporalCalibrationFrame[]>([]);
+  let courtCalibrationAnchorTime = $state<number | null>(null);
   let isAutoCalibratingCourt = $state(false);
   let isTrackingPanningCourt = $state(false);
   let activeCalibrationPoints = $derived(
@@ -396,6 +407,41 @@
   let homographyResult = $derived(
     calculatePitchCalibration(activeCalibrationPoints),
   );
+
+  function getDisplayPointsForElement(
+    el: DrawingElement,
+    t: number,
+  ): { points: Point2D[]; controlPoint?: Point2D } {
+    const basePts = getElementPointsAtTime(el, t);
+    return resolveCourtPanningPoints(el, basePts, t, {
+      frames:
+        isPitchCalibrated && temporalCalibrationFrames.length > 1
+          ? temporalCalibrationFrames
+          : null,
+      fallbackAnchorTime: courtCalibrationAnchorTime,
+      targetHomography: isPitchCalibrated ? homographyResult : null,
+    });
+  }
+
+  function bakeCourtPanningAnchorAtCurrentTime(el: DrawingElement) {
+    if (
+      !isPitchCalibrated ||
+      temporalCalibrationFrames.length <= 1 ||
+      el.lockToCourt === false ||
+      !isCourtAnchorableTool(el.type) ||
+      (el.keyframes?.length ?? 0) > 0
+    ) {
+      return;
+    }
+    const resolved = getDisplayPointsForElement(el, currentTime);
+    el.points = el.points.map((pt, idx) =>
+      el.pointTracks?.[idx]?.length ? pt : { ...resolved.points[idx] },
+    );
+    if (resolved.controlPoint && !el.pointTracks) {
+      el.controlPoint = { ...resolved.controlPoint };
+    }
+    el.courtAnchorTime = parseFloat(currentTime.toFixed(3));
+  }
 
   // Pilar 1: Direct Video Export State
   let isExportingClip = $state(false);
@@ -739,7 +785,18 @@
     detectedFrameBoxes = [];
     hoveredPlayerBoxIdx = null;
     liveSilhouetteMask = null;
-    temporalCalibrationFrames = [];
+    if (clip.courtCalibrationPoints) {
+      calibrationPoints = JSON.parse(JSON.stringify(clip.courtCalibrationPoints));
+    } else {
+      calibrationPoints = { ...CALIBRATION_PRESETS[activePresetKey].points };
+    }
+    temporalCalibrationFrames = clip.courtCalibrationFrames
+      ? JSON.parse(JSON.stringify(clip.courtCalibrationFrames))
+      : [];
+    courtCalibrationAnchorTime = clip.courtCalibrationAnchorTime ?? null;
+    isPitchCalibrated = Boolean(
+      clip.courtCalibrationPoints || temporalCalibrationFrames.length > 0,
+    );
     isLiveStepTrack = false;
     isLiveFollowDrag = false;
     isHoldingLiveFollow = false;
@@ -1445,6 +1502,11 @@
     renderDrawingsToCanvas(ctx, listWithBlend, w, h, currentTime, {
       videoEl,
       homographyResult: isPitchCalibrated ? homographyResult : null,
+      courtCalibrationFrames:
+        isPitchCalibrated && temporalCalibrationFrames.length > 1
+          ? temporalCalibrationFrames
+          : null,
+      courtCalibrationAnchorTime,
       chromaConfig: projectStore.chromaFloorConfig,
       detectedBoxes: liveDetectedBoxes,
       silhouetteMask:
@@ -1513,7 +1575,7 @@
       isElementVisibleAtTime(selectedElement, currentTime) &&
       !isFreezeActive
     ) {
-      const effPts = getElementPointsAtTime(selectedElement, currentTime);
+      const effPts = getDisplayPointsForElement(selectedElement, currentTime).points;
       if (effPts.length >= 2 && selectedElement.type !== "freehand") {
         for (const ep of effPts) {
           ctx.beginPath();
@@ -1924,6 +1986,7 @@
           type: activeTool,
           color: activeColor,
           points: pts,
+          courtAnchorTime: pinTime,
           keyframes: shouldTrackNow
             ? [{ time: pinTime, x: anchor.x, y: anchor.y }]
             : undefined,
@@ -1963,9 +2026,10 @@
       if (activeTool === "select") {
       // 1. Check if clicking on curve control point of a curved arrow
       if (selectedElement && selectedElement.type === "curved-arrow") {
-        const p0 = selectedElement.points[0];
-        const p2 = selectedElement.points[1];
-        let cp = selectedElement.controlPoint;
+        const disp = getDisplayPointsForElement(selectedElement, currentTime);
+        const p0 = disp.points[0];
+        const p2 = disp.points[1];
+        let cp = disp.controlPoint;
         if (!cp) {
           const mx = (p0.x + p2.x) / 2;
           const my = (p0.y + p2.y) / 2;
@@ -1978,6 +2042,7 @@
           cp = { x: mx + nx * offset, y: my + ny * offset };
         }
         if (Math.hypot(pt.x - cp.x, pt.y - cp.y) < 0.05) {
+          bakeCourtPanningAnchorAtCurrentTime(selectedElement);
           activeCurveControl = selectedElement.id;
           return;
         }
@@ -1985,10 +2050,11 @@
 
       // 1b. Check vertex handle (arrows/zones/lines) or size resize handle (1-point tools)
       if (selectedElement && isElementVisibleAtTime(selectedElement, currentTime)) {
-        const effPts = getElementPointsAtTime(selectedElement, currentTime);
+        const effPts = getDisplayPointsForElement(selectedElement, currentTime).points;
         if (effPts.length >= 2 && selectedElement.type !== "freehand") {
           for (let pi = 0; pi < effPts.length; pi++) {
             if (Math.hypot(pt.x - effPts[pi].x, pt.y - effPts[pi].y) < 0.035) {
+              bakeCourtPanningAnchorAtCurrentTime(selectedElement);
               activePointDragIdx = pi;
               return;
             }
@@ -2009,7 +2075,7 @@
       let found: DrawingElement | null = null;
       for (const d of drawings) {
         if (!isElementVisibleAtTime(d, currentTime)) continue;
-        const effPts = getElementPointsAtTime(d, currentTime);
+        const effPts = getDisplayPointsForElement(d, currentTime).points;
         if (effPts.some((ep) => Math.hypot(pt.x - ep.x, pt.y - ep.y) < 0.08)) {
           found = d;
           break;
@@ -2019,9 +2085,10 @@
       if (found) {
         selectedElementId = found.id;
         rightPanelTab = "elements";
+        bakeCourtPanningAnchorAtCurrentTime(found);
         isDraggingSelected = true;
         dragStartPos = pt;
-        const currPts = getElementPointsAtTime(found, currentTime);
+        const currPts = getDisplayPointsForElement(found, currentTime).points;
         dragAnchorStart = currPts[0] ? { ...currPts[0] } : { ...found.points[0] };
       } else {
         selectedElementId = null;
@@ -2056,6 +2123,7 @@
         type: activeTool,
         color: activeColor,
         points: [snapped.point],
+        courtAnchorTime: pinTime,
         keyframes: shouldTrackSpeed
           ? [{ time: pinTime, x: snapped.point.x, y: snapped.point.y }]
           : undefined,
@@ -2123,6 +2191,7 @@
           type: activeTool,
           color: activeColor,
           points: [snapped.point],
+          courtAnchorTime: parseFloat(currentTime.toFixed(3)),
           ...getNewElementTimeRange(),
           isChromaFloor: isFloorBlend || isFloorElType(activeTool),
           label:
@@ -2218,6 +2287,7 @@
       type: activeTool,
       color: activeColor,
       points: [startSnap.point],
+      courtAnchorTime: parseFloat(currentTime.toFixed(3)),
       ...getNewElementTimeRange(),
       isChromaFloor: isFloorBlend || isFloorElType(activeTool),
       sizeScale: defaultSizeScale !== 1.0 ? defaultSizeScale : undefined,
@@ -3028,6 +3098,15 @@
         freezeStops,
         speedSegments,
         appendCleanReplay,
+        courtCalibrationPoints: isPitchCalibrated ? calibrationPoints : null,
+        courtCalibrationFrames:
+          isPitchCalibrated && temporalCalibrationFrames.length > 0
+            ? temporalCalibrationFrames
+            : null,
+        courtCalibrationAnchorTime:
+          isPitchCalibrated && temporalCalibrationFrames.length > 0
+            ? courtCalibrationAnchorTime
+            : null,
       },
     );
     savedClipSnapshot = getEditableTelestrationSnapshot();
@@ -3054,6 +3133,15 @@
         freezeStops,
         speedSegments,
         appendCleanReplay,
+        courtCalibrationPoints: isPitchCalibrated ? calibrationPoints : null,
+        courtCalibrationFrames:
+          isPitchCalibrated && temporalCalibrationFrames.length > 0
+            ? temporalCalibrationFrames
+            : null,
+        courtCalibrationAnchorTime:
+          isPitchCalibrated && temporalCalibrationFrames.length > 0
+            ? courtCalibrationAnchorTime
+            : null,
       },
     );
     if (projectStore.activeClipForDrawing) {
@@ -3264,6 +3352,7 @@
         bl: res.bl,
       };
       temporalCalibrationFrames = [];
+      courtCalibrationAnchorTime = null;
       isPitchCalibrated = true;
       exportNotice = `${res.method} · Akurasi ${Math.round(res.confidence * 100)}% (geser pin jika perlu)`;
       setTimeout(() => (exportNotice = null), 4500);
@@ -3309,8 +3398,9 @@
         },
       );
       temporalCalibrationFrames = frames;
+      courtCalibrationAnchorTime = parseFloat(currentTime.toFixed(3));
       isPitchCalibrated = true;
-      exportNotice = `Kamera panning aktif (${frames.length} frame homography tersinkron)`;
+      exportNotice = `Kamera panning aktif (${frames.length} frame) — gambar statis di lantai ikut bergerak`;
       setTimeout(() => (exportNotice = null), 4500);
     } catch (err: any) {
       exportNotice = `Pelacakan panning gagal: ${err?.message || err}`;
@@ -3560,6 +3650,7 @@
           drawings,
           activeClip.startTime,
           activeClip.endTime,
+          isPitchCalibrated ? temporalCalibrationFrames : null,
         ) ||
         (burnSubtitle && subtitleCues.length > 1) ||
         (drawings.length > 0 && effectiveStops.length === 0);
@@ -3585,7 +3676,7 @@
           0.4,
           activeClip.endTime - activeClip.startTime,
         );
-        const overlayFps = clipDur <= 15 ? 20 : 15;
+        const overlayFps = clipDur <= 15 ? 30 : 25;
 
         let rangeMasks: PlayerSilhouetteMask[] = [];
         let rangeBoxes: { time: number; boxes: DetectedPlayerBox[] }[] = [];
@@ -3633,7 +3724,7 @@
           segStart = Math.max(activeClip.startTime, segStart - 0.15);
           segEnd = Math.min(activeClip.endTime, Math.max(segStart + 0.3, segEnd + 0.15));
 
-          exportNotice = "Memproses AI Siluet Pemain (U2NetP ONNX)...";
+          exportNotice = "Memproses AI Siluet Pemain (YOLO26-S Seg ONNX)...";
           unlistenSeg = await listen<{ current: number; total: number }>(
             "seg-progress",
             (ev) => {
@@ -3647,8 +3738,10 @@
               projectStore.videoFilePath,
               segStart,
               segEnd,
-              Math.min(6, overlayFps),
-              floorRois,
+              Math.min(15, overlayFps),
+              isPitchCalibrated && temporalCalibrationFrames.length > 1
+                ? undefined
+                : floorRois,
               12,
             );
           } finally {
@@ -3749,6 +3842,11 @@
           const stopOverlay = renderDrawingsToDataUrl(exportDrawings, 1280, 720, st.time, {
             videoEl,
             homographyResult: stopHomography,
+            courtCalibrationFrames:
+              isPitchCalibrated && temporalCalibrationFrames.length > 1
+                ? temporalCalibrationFrames
+                : null,
+            courtCalibrationAnchorTime,
             chromaConfig: projectStore.chromaFloorConfig,
             detectedBoxes: findClosestBoxes(st.time),
             silhouetteMask: findClosestMask(st.time),
@@ -3815,6 +3913,11 @@
               {
                 videoEl,
                 homographyResult: frameHomography,
+                courtCalibrationFrames:
+                  isPitchCalibrated && temporalCalibrationFrames.length > 1
+                    ? temporalCalibrationFrames
+                    : null,
+                courtCalibrationAnchorTime,
                 chromaConfig: projectStore.chromaFloorConfig,
                 detectedBoxes: findClosestBoxes(t),
                 silhouetteMask: findClosestMask(t),
@@ -3846,7 +3949,7 @@
           }
           let freezeMask: PlayerSilhouetteMask | null = liveSilhouetteMask;
           if (useAiSilhouetteExport) {
-            exportNotice = `Memproses AI Siluet Jeda #${si + 1}/${effectiveStops.length} (U2NetP ONNX)...`;
+            exportNotice = `Memproses AI Siluet Jeda #${si + 1}/${effectiveStops.length} (YOLO26-S Seg ONNX)...`;
             freezeMask =
               (await segmentPlayersInFrameOnnx(
                 projectStore.videoFilePath,
@@ -3873,6 +3976,11 @@
             {
               videoEl,
               homographyResult: stopHomography,
+              courtCalibrationFrames:
+                isPitchCalibrated && temporalCalibrationFrames.length > 1
+                  ? temporalCalibrationFrames
+                  : null,
+              courtCalibrationAnchorTime,
               chromaConfig: projectStore.chromaFloorConfig,
               detectedBoxes: freezeMask?.boxes ?? liveDetectedBoxes,
               silhouetteMask: freezeMask,
@@ -4285,7 +4393,10 @@
             <button
               type="button"
               class="btn-reset-pan"
-              onclick={() => (temporalCalibrationFrames = [])}
+              onclick={() => {
+                temporalCalibrationFrames = [];
+                courtCalibrationAnchorTime = null;
+              }}
               title="Kembalikan kalibrasi 3D ke posisi statis"
             >
               Reset Panning (Statis)
@@ -5081,6 +5192,23 @@
             />
             <span>Tempel Lantai (Chroma Floor)</span>
           </label>
+
+          {#if isPitchCalibrated && temporalCalibrationFrames.length > 1 && isCourtAnchorableTool(selectedElement.type) && !(selectedElement.keyframes?.length)}
+            <label class="prop-check-row">
+              <input
+                type="checkbox"
+                checked={selectedElement.lockToCourt !== false}
+                onchange={(e) => {
+                  if (!selectedElement) return;
+                  selectedElement.lockToCourt = (
+                    e.currentTarget as HTMLInputElement
+                  ).checked;
+                  drawings = [...drawings];
+                }}
+              />
+              <span>Kunci ke Lantai (Ikut Panning)</span>
+            </label>
+          {/if}
 
           {#if selectedElement.type === "pressing-zone" || selectedElement.type === "compactness-hull" || selectedElement.type === "vision-cone"}
             <div class="prop-row">

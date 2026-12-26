@@ -1,5 +1,5 @@
 use crate::ai_tracker::{
-    detect_rgb_frame_sahi_tiled, detect_rgb_frame_with_thresh,
+    detect_rgb_frame_sahi_tiled, detect_rgb_frame_with_thresh, letterbox_bilinear_nchw,
     resolve_yolox_model_path, with_yolox_session, DetectedObject,
 };
 use crate::ffmpeg;
@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
+const YOLO26_SEG_MODEL_NAME: &str = "yolo26s-seg.onnx";
 const SEG_MODEL_NAME: &str = "u2netp.onnx";
-static SEG_SESSION_CACHE: OnceLock<Mutex<Option<(PathBuf, Session, u32, u32)>>> = OnceLock::new();
+static SEG_SESSION_CACHE: OnceLock<Mutex<Option<(PathBuf, Session, u32, u32, bool)>>> =
+    OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SegModelStatus {
@@ -32,38 +34,54 @@ pub struct PlayerSilhouetteMaskDto {
 }
 
 pub fn resolve_seg_model_path(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
-    if let Some(handle) = app {
-        if let Ok(res_dir) = handle.path().resource_dir() {
-            for rel in [
-                format!("resources/models/{}", SEG_MODEL_NAME),
-                format!("models/{}", SEG_MODEL_NAME),
-                SEG_MODEL_NAME.to_string(),
-            ] {
-                let p = res_dir.join(rel);
-                if p.exists() {
-                    return Some(p);
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for model_name in [YOLO26_SEG_MODEL_NAME, SEG_MODEL_NAME] {
+        if let Some(handle) = app {
+            if let Ok(res_dir) = handle.path().resource_dir() {
+                for rel in [
+                    format!("resources/models/{}", model_name),
+                    format!("models/{}", model_name),
+                    model_name.to_string(),
+                ] {
+                    let p = res_dir.join(rel);
+                    if p.exists() {
+                        return Some(p);
+                    }
                 }
             }
         }
-    }
 
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for p in [
-        manifest_dir.join(format!("resources/models/{}", SEG_MODEL_NAME)),
-        PathBuf::from(format!("src-tauri/resources/models/{}", SEG_MODEL_NAME)),
-        PathBuf::from(format!("resources/models/{}", SEG_MODEL_NAME)),
-    ] {
-        if p.exists() {
-            return Some(p);
+        for p in [
+            manifest_dir.join(format!("resources/models/{}", model_name)),
+            PathBuf::from(format!("src-tauri/resources/models/{}", model_name)),
+            PathBuf::from(format!("resources/models/{}", model_name)),
+        ] {
+            if p.exists() {
+                return Some(p);
+            }
         }
     }
     None
 }
 
-fn load_seg_session(model_path: &Path) -> Result<(Session, u32, u32), String> {
-    let (session, _ep) = crate::ai_tracker::build_accelerated_session(model_path)?;
+fn is_yolo_seg_session(model_path: &Path, session: &Session) -> bool {
+    let fname = model_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    session.outputs().len() >= 2 || (fname.contains("yolo") && fname.contains("seg"))
+}
 
-    let (mut in_h, mut in_w) = (320u32, 320u32);
+fn load_seg_session(model_path: &Path) -> Result<(Session, u32, u32, bool), String> {
+    let (session, _ep) = crate::ai_tracker::build_accelerated_session(model_path)?;
+    let is_yolo_seg = is_yolo_seg_session(model_path, &session);
+
+    let (mut in_h, mut in_w) = if is_yolo_seg {
+        (640u32, 640u32)
+    } else {
+        (320u32, 320u32)
+    };
     if let Some(first_input) = session.inputs().first() {
         if let ort::value::ValueType::Tensor { shape, .. } = first_input.dtype() {
             if shape.len() == 4 {
@@ -77,29 +95,364 @@ fn load_seg_session(model_path: &Path) -> Result<(Session, u32, u32), String> {
         }
     }
 
-    Ok((session, in_w, in_h))
+    Ok((session, in_w, in_h, is_yolo_seg))
 }
 
 pub(crate) fn with_seg_session<T, F>(model_path: &Path, f: F) -> Result<T, String>
 where
-    F: FnOnce(&mut Session, u32, u32) -> Result<T, String>,
+    F: FnOnce(&mut Session, u32, u32, bool) -> Result<T, String>,
 {
     let cache_lock = SEG_SESSION_CACHE.get_or_init(|| Mutex::new(None));
     let mut guard = cache_lock
         .lock()
         .map_err(|_| "Mutex cache ONNX segmentasi terkunci".to_string())?;
     let needs_reload = match guard.as_ref() {
-        Some((cached_path, _, _, _)) => cached_path != model_path,
+        Some((cached_path, _, _, _, _)) => cached_path != model_path,
         None => true,
     };
     if needs_reload {
-        let (sess, in_w, in_h) = load_seg_session(model_path)?;
-        *guard = Some((model_path.to_path_buf(), sess, in_w, in_h));
+        let (sess, in_w, in_h, is_yolo_seg) = load_seg_session(model_path)?;
+        *guard = Some((model_path.to_path_buf(), sess, in_w, in_h, is_yolo_seg));
     }
-    let (_, session, in_w, in_h) = guard
+    let (_, session, in_w, in_h, is_yolo_seg) = guard
         .as_mut()
         .ok_or_else(|| "Gagal mengambil session cache segmentasi".to_string())?;
-    f(session, *in_w, *in_h)
+    f(session, *in_w, *in_h, *is_yolo_seg)
+}
+
+fn box_iou_obj(a: &DetectedObject, b: &DetectedObject) -> f32 {
+    let x1 = a.x.max(b.x);
+    let y1 = a.y.max(b.y);
+    let x2 = (a.x + a.w).min(b.x + b.w);
+    let y2 = (a.y + a.h).min(b.y + b.h);
+    let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
+    let union = (a.w * a.h + b.w * b.h - inter).max(1e-6);
+    inter / union
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_yolo_seg_masks(
+    selected_with_coeffs: &[(&DetectedObject, &[f32])],
+    protos: &[f32],
+    proto_c: usize,
+    proto_h: usize,
+    proto_w: usize,
+    in_w: u32,
+    in_h: u32,
+    pad_x: f32,
+    pad_y: f32,
+    ratio: f32,
+    frame_w: u32,
+    frame_h: u32,
+    mask_w: u32,
+    mask_h: u32,
+) -> Vec<u8> {
+    let mut mask = vec![0u8; (mask_w * mask_h) as usize];
+    if proto_c == 0
+        || proto_h == 0
+        || proto_w == 0
+        || in_w == 0
+        || in_h == 0
+        || mask_w == 0
+        || mask_h == 0
+        || selected_with_coeffs.is_empty()
+    {
+        return mask;
+    }
+
+    let proto_plane = proto_h * proto_w;
+    if protos.len() < proto_c * proto_plane {
+        return mask;
+    }
+    let fw_f = frame_w as f32;
+    let fh_f = frame_h as f32;
+    let pw_scale = proto_w as f32 / in_w as f32;
+    let ph_scale = proto_h as f32 / in_h as f32;
+    let pw_max = (proto_w - 1) as f32;
+    let ph_max = (proto_h - 1) as f32;
+
+    for &(obj, coeffs) in selected_with_coeffs {
+        if coeffs.len() < proto_c {
+            continue;
+        }
+        let (nx1, ny1, nx2, ny2) = compute_tight_bounds(obj);
+        let mx1 = ((nx1 * mask_w as f32).floor() as i32).clamp(0, mask_w as i32 - 1) as u32;
+        let my1 = ((ny1 * mask_h as f32).floor() as i32).clamp(0, mask_h as i32 - 1) as u32;
+        let mx2 = ((nx2 * mask_w as f32).ceil() as i32).clamp(mx1 as i32 + 1, mask_w as i32) as u32;
+        let my2 = ((ny2 * mask_h as f32).ceil() as i32).clamp(my1 as i32 + 1, mask_h as i32) as u32;
+
+        for my in my1..my2 {
+            let fy = ((my as f32 + 0.5) / mask_h as f32) * fh_f;
+            let py = ((fy * ratio + pad_y) * ph_scale - 0.5).clamp(0.0, ph_max);
+            let y0 = py.floor() as usize;
+            let y1 = (y0 + 1).min(proto_h - 1);
+            let wy = py - y0 as f32;
+            let wy0 = 1.0 - wy;
+
+            for mx in mx1..mx2 {
+                let fx = ((mx as f32 + 0.5) / mask_w as f32) * fw_f;
+                let px = ((fx * ratio + pad_x) * pw_scale - 0.5).clamp(0.0, pw_max);
+                let x0 = px.floor() as usize;
+                let x1 = (x0 + 1).min(proto_w - 1);
+                let wx = px - x0 as f32;
+                let wx0 = 1.0 - wx;
+
+                let w00 = wy0 * wx0;
+                let w01 = wy0 * wx;
+                let w10 = wy * wx0;
+                let w11 = wy * wx;
+                let i00 = y0 * proto_w + x0;
+                let i01 = y0 * proto_w + x1;
+                let i10 = y1 * proto_w + x0;
+                let i11 = y1 * proto_w + x1;
+
+                let mut logit = 0.0f32;
+                for k in 0..proto_c {
+                    let base = k * proto_plane;
+                    let pv = protos[base + i00] * w00
+                        + protos[base + i01] * w01
+                        + protos[base + i10] * w10
+                        + protos[base + i11] * w11;
+                    logit += coeffs[k] * pv;
+                }
+                let p = 1.0 / (1.0 + (-logit).exp());
+                let soft = if p <= 0.35 {
+                    0.0
+                } else if p >= 0.60 {
+                    1.0
+                } else {
+                    let t = (p - 0.35) / 0.25;
+                    t * t * (3.0 - 2.0 * t)
+                };
+                let a_u8 = (soft * 255.0).round().clamp(0.0, 255.0) as u8;
+                let idx = (my * mask_w + mx) as usize;
+                if a_u8 > mask[idx] {
+                    mask[idx] = a_u8;
+                }
+            }
+        }
+    }
+
+    mask
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment_frame_yolo26_seg_1pass(
+    seg_session: &mut Session,
+    rgb: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    in_w: u32,
+    in_h: u32,
+    mask_w: u32,
+    mask_h: u32,
+    roi_boxes: Option<&[[f32; 4]]>,
+    max_players: usize,
+) -> Result<(Vec<u8>, Vec<DetectedObject>), String> {
+    let input_name = seg_session
+        .inputs()
+        .first()
+        .map(|i| i.name().to_string())
+        .unwrap_or_else(|| "images".to_string());
+
+    let (nchw, ratio, pad_x, pad_y) = letterbox_bilinear_nchw(
+        rgb, frame_w, frame_h, in_w, in_h, false, true, true, 114.0 / 255.0,
+    );
+
+    let tensor = Tensor::from_array((
+        [1usize, 3usize, in_h as usize, in_w as usize],
+        nchw.into_boxed_slice(),
+    ))
+    .map_err(|e| format!("Gagal membuat tensor YOLO26-Seg: {}", e))?;
+
+    let outputs = seg_session
+        .run(ort::inputs![input_name.as_str() => tensor])
+        .map_err(|e| format!("Inferensi YOLO26-Seg gagal: {}", e))?;
+
+    if outputs.len() < 2 {
+        return Err(format!(
+            "YOLO26-Seg diharapkan memiliki 2 output (det + proto), dapat {}",
+            outputs.len()
+        ));
+    }
+
+    let (det_shape, det_data) = outputs[0]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| format!("Gagal membaca output deteksi YOLO26-Seg: {}", e))?;
+    let (proto_shape, proto_data) = outputs[1]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| format!("Gagal membaca output prototipe YOLO26-Seg: {}", e))?;
+
+    let pdims: Vec<usize> = proto_shape.iter().map(|&d| d as usize).collect();
+    let (proto_c, proto_h, proto_w) = if pdims.len() == 4 {
+        (pdims[1], pdims[2], pdims[3])
+    } else if pdims.len() == 3 {
+        (pdims[0], pdims[1], pdims[2])
+    } else {
+        return Err(format!("Bentuk proto YOLO26-Seg tidak dikenali: {:?}", pdims));
+    };
+
+    let ddims: Vec<usize> = det_shape.iter().map(|&d| d as usize).collect();
+    let (rows, cols) = if ddims.len() == 3 {
+        (ddims[1], ddims[2])
+    } else if ddims.len() == 2 {
+        (ddims[0], ddims[1])
+    } else {
+        return Err(format!("Bentuk det YOLO26-Seg tidak dikenali: {:?}", ddims));
+    };
+
+    let fw = frame_w as f32;
+    let fh = frame_h as f32;
+    let iw = in_w as f32;
+    let ih = in_h as f32;
+
+    let mut parsed: Vec<(DetectedObject, Vec<f32>)> = Vec::new();
+
+    if cols == 6 + proto_c {
+        // End-to-end YOLO26-Seg: [1, N, 6 + proto_c] => [x1, y1, x2, y2, score, cls, c0..c_{K-1}]
+        let mut max_coord = 0.0f32;
+        for i in 0..rows {
+            let b = i * cols;
+            if det_data[b + 4] > 0.05 {
+                max_coord = max_coord.max(det_data[b + 2]).max(det_data[b + 3]);
+            }
+        }
+        let is_norm = max_coord > 0.0 && max_coord <= 1.5;
+
+        for i in 0..rows {
+            let b = i * cols;
+            let conf = det_data[b + 4];
+            let cls = det_data[b + 5].round() as i32;
+            if (cls != 0 && cls != 32) || (cls == 0 && conf < 0.22) || (cls == 32 && conf < 0.20) {
+                continue;
+            }
+            let (rx1, ry1, rx2, ry2) = if is_norm {
+                (
+                    det_data[b] * iw,
+                    det_data[b + 1] * ih,
+                    det_data[b + 2] * iw,
+                    det_data[b + 3] * ih,
+                )
+            } else {
+                (det_data[b], det_data[b + 1], det_data[b + 2], det_data[b + 3])
+            };
+            let x1 = ((rx1 - pad_x) / ratio).clamp(0.0, fw);
+            let y1 = ((ry1 - pad_y) / ratio).clamp(0.0, fh);
+            let x2 = ((rx2 - pad_x) / ratio).clamp(0.0, fw);
+            let y2 = ((ry2 - pad_y) / ratio).clamp(0.0, fh);
+            if x2 - x1 < 4.0 || y2 - y1 < 4.0 {
+                continue;
+            }
+            let obj = DetectedObject {
+                x: x1 / fw,
+                y: y1 / fh,
+                w: (x2 - x1) / fw,
+                h: (y2 - y1) / fh,
+                foot_x: (x1 + x2) * 0.5 / fw,
+                foot_y: y2 / fh,
+                confidence: conf,
+                class_id: cls,
+                label: if cls == 0 { "Pemain" } else { "Bola" }.to_string(),
+            };
+            let coeffs = det_data[b + 6..b + 6 + proto_c].to_vec();
+            parsed.push((obj, coeffs));
+        }
+    } else if rows > 4 + proto_c && cols >= 1 {
+        // Standard YOLO-Seg: [1, 4 + C + proto_c, N] with cx, cy, w, h + class probs + mask coeffs
+        let num_classes = rows - 4 - proto_c;
+        let mut raw_cands: Vec<(DetectedObject, Vec<f32>)> = Vec::new();
+        for j in 0..cols {
+            let p_conf = det_data[4 * cols + j];
+            let b_conf = if num_classes > 32 {
+                det_data[(4 + 32) * cols + j]
+            } else {
+                0.0
+            };
+            let (cls, conf) = if p_conf >= 0.22 && p_conf >= b_conf {
+                (0i32, p_conf)
+            } else if b_conf >= 0.20 {
+                (32i32, b_conf)
+            } else {
+                continue;
+            };
+            let cx = det_data[j];
+            let cy = det_data[cols + j];
+            let bw = det_data[2 * cols + j];
+            let bh = det_data[3 * cols + j];
+            let x1 = ((cx - bw * 0.5 - pad_x) / ratio).clamp(0.0, fw);
+            let y1 = ((cy - bh * 0.5 - pad_y) / ratio).clamp(0.0, fh);
+            let x2 = ((cx + bw * 0.5 - pad_x) / ratio).clamp(0.0, fw);
+            let y2 = ((cy + bh * 0.5 - pad_y) / ratio).clamp(0.0, fh);
+            if x2 - x1 < 4.0 || y2 - y1 < 4.0 {
+                continue;
+            }
+            let obj = DetectedObject {
+                x: x1 / fw,
+                y: y1 / fh,
+                w: (x2 - x1) / fw,
+                h: (y2 - y1) / fh,
+                foot_x: (x1 + x2) * 0.5 / fw,
+                foot_y: y2 / fh,
+                confidence: conf,
+                class_id: cls,
+                label: if cls == 0 { "Pemain" } else { "Bola" }.to_string(),
+            };
+            let mut coeffs = Vec::with_capacity(proto_c);
+            for k in 0..proto_c {
+                coeffs.push(det_data[(4 + num_classes + k) * cols + j]);
+            }
+            raw_cands.push((obj, coeffs));
+        }
+        raw_cands.sort_by(|a, b| {
+            b.0.confidence
+                .partial_cmp(&a.0.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for cand in raw_cands {
+            let suppressed = parsed
+                .iter()
+                .any(|kept| kept.0.class_id == cand.0.class_id && box_iou_obj(&kept.0, &cand.0) > 0.45);
+            if !suppressed {
+                parsed.push(cand);
+            }
+        }
+    } else {
+        return Err(format!(
+            "Layout deteksi YOLO26-Seg tidak didukung: rows={}, cols={}, proto_c={}",
+            rows, cols, proto_c
+        ));
+    }
+
+    let boxes: Vec<DetectedObject> = parsed.iter().map(|(o, _)| o.clone()).collect();
+    let selected_objs = select_person_boxes_for_segmentation(&boxes, roi_boxes, max_players);
+    let selected_with_coeffs: Vec<(&DetectedObject, &[f32])> = selected_objs
+        .iter()
+        .filter_map(|sel| {
+            parsed
+                .iter()
+                .find(|(o, _)| (o.x - sel.x).abs() < 1e-6 && (o.y - sel.y).abs() < 1e-6 && (o.confidence - sel.confidence).abs() < 1e-6)
+                .map(|(o, c)| (o, c.as_slice()))
+        })
+        .collect();
+
+    let alpha = compose_yolo_seg_masks(
+        &selected_with_coeffs,
+        proto_data,
+        proto_c,
+        proto_h,
+        proto_w,
+        in_w,
+        in_h,
+        pad_x,
+        pad_y,
+        ratio,
+        frame_w,
+        frame_h,
+        mask_w,
+        mask_h,
+    );
+
+    Ok((alpha, boxes))
 }
 
 fn compute_tight_bounds(obj: &DetectedObject) -> (f32, f32, f32, f32) {
@@ -392,22 +745,26 @@ pub async fn check_seg_model_status(app: tauri::AppHandle) -> Result<SegModelSta
 
 fn check_seg_model_status_blocking(app: tauri::AppHandle) -> SegModelStatus {
     match resolve_seg_model_path(Some(&app)) {
-        Some(path) => match with_seg_session(&path, |_, in_w, in_h| Ok((in_w, in_h))) {
-            Ok((in_w, in_h)) => SegModelStatus {
+        Some(path) => match with_seg_session(&path, |_, in_w, in_h, is_yolo_seg| Ok((in_w, in_h, is_yolo_seg))) {
+            Ok((in_w, in_h, is_yolo_seg)) => SegModelStatus {
                 available: true,
                 model_path: Some(path.to_string_lossy().to_string()),
-                engine: format!("U2NetP ONNX ({}x{})", in_w, in_h),
+                engine: if is_yolo_seg {
+                    format!("YOLO26-S Seg ONNX ({}x{} · 1-Pass)", in_w, in_h)
+                } else {
+                    format!("U2NetP ONNX ({}x{})", in_w, in_h)
+                },
             },
             Err(err) => SegModelStatus {
                 available: false,
                 model_path: Some(format!("Error: {}", err)),
-                engine: "U2NetP ONNX (gagal dimuat)".to_string(),
+                engine: "Seg ONNX (gagal dimuat)".to_string(),
             },
         },
         None => SegModelStatus {
             available: false,
             model_path: None,
-            engine: "U2NetP ONNX (belum ditemukan)".to_string(),
+            engine: "Seg ONNX (belum ditemukan)".to_string(),
         },
     }
 }
@@ -430,16 +787,11 @@ fn segment_players_in_frame_onnx_blocking(
     input_path: String,
     time_sec: f64,
 ) -> Result<PlayerSilhouetteMaskDto, String> {
-    let yolox_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model deteksi pemain ONNX (yolo26s.onnx / yolo26m.onnx) tidak ditemukan.".to_string())?;
     let seg_path = resolve_seg_model_path(Some(&app))
-        .ok_or_else(|| "Model segmentasi U2NetP ONNX tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model segmentasi YOLO26-S Seg / U2NetP ONNX tidak ditemukan.".to_string())?;
 
     let frame_w = 1920u32;
     let frame_h = 1080u32;
-    let mask_w = 480u32;
-    let mask_h = 270u32;
-
     let frames = ffmpeg::extract_rgb_frames(
         &input_path,
         time_sec,
@@ -452,12 +804,36 @@ fn segment_players_in_frame_onnx_blocking(
         .first()
         .ok_or_else(|| "Gagal mengekstrak frame untuk segmentasi.".to_string())?;
 
+    let is_yolo_seg = with_seg_session(&seg_path, |_, _, _, y| Ok(y))?;
+    if is_yolo_seg {
+        let mask_w = 640u32;
+        let mask_h = 360u32;
+        let (alpha, boxes) = with_seg_session(&seg_path, |seg_session, seg_w, seg_h, _| {
+            segment_frame_yolo26_seg_1pass(
+                seg_session, rgb, frame_w, frame_h, seg_w, seg_h, mask_w, mask_h, None, 20,
+            )
+        })?;
+        let player_count = boxes.iter().filter(|b| b.class_id == 0).count();
+        return Ok(PlayerSilhouetteMaskDto {
+            time: *actual_t,
+            width: mask_w,
+            height: mask_h,
+            alpha_base64: BASE64_STANDARD.encode(&alpha),
+            player_count,
+            boxes,
+        });
+    }
+
+    let yolox_path = resolve_yolox_model_path(Some(&app))
+        .ok_or_else(|| "Model deteksi pemain ONNX (yolo26s.onnx / yolo26m.onnx) tidak ditemukan.".to_string())?;
+    let mask_w = 480u32;
+    let mask_h = 270u32;
     let boxes = with_yolox_session(&yolox_path, |session, in_w, in_h| {
         detect_rgb_frame_sahi_tiled(session, rgb, frame_w, frame_h, in_w, in_h, 0.22, 0.20)
     })?;
     let player_count = boxes.iter().filter(|b| b.class_id == 0).count();
 
-    let alpha = with_seg_session(&seg_path, |seg_session, seg_w, seg_h| {
+    let alpha = with_seg_session(&seg_path, |seg_session, seg_w, seg_h, _| {
         segment_players_on_rgb_frame(
             seg_session,
             rgb,
@@ -518,17 +894,69 @@ fn segment_players_range_onnx_blocking(
     if ffmpeg::is_export_cancelled() {
         return Err("Ekspor dibatalkan oleh pengguna.".to_string());
     }
-    let yolox_path = resolve_yolox_model_path(Some(&app))
-        .ok_or_else(|| "Model deteksi pemain ONNX (yolo26s.onnx / yolo26m.onnx) tidak ditemukan.".to_string())?;
     let seg_path = resolve_seg_model_path(Some(&app))
-        .ok_or_else(|| "Model segmentasi U2NetP ONNX tidak ditemukan.".to_string())?;
+        .ok_or_else(|| "Model segmentasi YOLO26-S Seg / U2NetP ONNX tidak ditemukan.".to_string())?;
+    let is_yolo_seg = with_seg_session(&seg_path, |_, _, _, y| Ok(y))?;
 
     let frame_w = 1280u32;
     let frame_h = 720u32;
+    let cap_players = max_players.unwrap_or(12).clamp(1, 30);
+    let roi_slice = roi_boxes.as_deref();
+
+    if is_yolo_seg {
+        let mask_w = 640u32;
+        let mask_h = 360u32;
+        let sample_fps = fps.unwrap_or(15.0).clamp(1.0, 20.0);
+        let frames = ffmpeg::extract_rgb_frames(
+            &input_path,
+            start_sec,
+            end_sec,
+            sample_fps,
+            frame_w,
+            frame_h,
+        )?;
+        return with_seg_session(&seg_path, |seg_session, seg_w, seg_h, _| {
+            let mut out = Vec::with_capacity(frames.len());
+            let total = frames.len();
+            for (idx, (t, rgb)) in frames.iter().enumerate() {
+                if ffmpeg::is_export_cancelled() {
+                    return Err("Ekspor dibatalkan oleh pengguna.".to_string());
+                }
+                let (alpha, boxes) = segment_frame_yolo26_seg_1pass(
+                    seg_session,
+                    rgb,
+                    frame_w,
+                    frame_h,
+                    seg_w,
+                    seg_h,
+                    mask_w,
+                    mask_h,
+                    roi_slice,
+                    cap_players,
+                )?;
+                let player_count = select_person_boxes_for_segmentation(&boxes, roi_slice, cap_players).len();
+                out.push(PlayerSilhouetteMaskDto {
+                    time: *t,
+                    width: mask_w,
+                    height: mask_h,
+                    alpha_base64: BASE64_STANDARD.encode(&alpha),
+                    player_count,
+                    boxes,
+                });
+                let _ = app.emit(
+                    "seg-progress",
+                    serde_json::json!({ "current": idx + 1, "total": total }),
+                );
+            }
+            Ok(out)
+        });
+    }
+
+    let yolox_path = resolve_yolox_model_path(Some(&app))
+        .ok_or_else(|| "Model deteksi pemain ONNX (yolo26s.onnx / yolo26m.onnx) tidak ditemukan.".to_string())?;
     let mask_w = 480u32;
     let mask_h = 270u32;
     let sample_fps = fps.unwrap_or(6.0).clamp(1.0, 8.0);
-    let cap_players = max_players.unwrap_or(12).clamp(1, 30);
 
     let frames = ffmpeg::extract_rgb_frames(
         &input_path,
@@ -553,8 +981,7 @@ fn segment_players_range_onnx_blocking(
         Ok(())
     })?;
 
-    let roi_slice = roi_boxes.as_deref();
-    with_seg_session(&seg_path, |seg_session, seg_w, seg_h| {
+    with_seg_session(&seg_path, |seg_session, seg_w, seg_h, _| {
         let mut out = Vec::with_capacity(frames.len());
         let total = frames.len();
         for (idx, (_, rgb)) in frames.iter().enumerate() {
@@ -641,7 +1068,7 @@ mod tests {
         let mask_w = 480u32;
         let mask_h = 270u32;
         let t0 = std::time::Instant::now();
-        let mask = with_seg_session(&seg_path, |seg_session, seg_w, seg_h| {
+        let mask = with_seg_session(&seg_path, |seg_session, seg_w, seg_h, _| {
             segment_players_on_rgb_frame(
                 seg_session,
                 rgb,
@@ -736,5 +1163,79 @@ mod tests {
         assert_eq!(picked.len(), 2);
         assert!((picked[0].confidence - 0.90).abs() < 1e-6);
         assert!((picked[1].confidence - 0.80).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_yolo26_seg_mask_composition_math() {
+        let obj = DetectedObject {
+            x: 0.40,
+            y: 0.30,
+            w: 0.20,
+            h: 0.40,
+            foot_x: 0.50,
+            foot_y: 0.70,
+            confidence: 0.95,
+            class_id: 0,
+            label: "Pemain".to_string(),
+        };
+        let proto_c = 2usize;
+        let proto_h = 8usize;
+        let proto_w = 8usize;
+        let mut protos = vec![0.0f32; proto_c * proto_h * proto_w];
+        // Make center region strongly positive in channel 0
+        for y in 2..6 {
+            for x in 3..5 {
+                protos[y * proto_w + x] = 4.0;
+            }
+        }
+        let coeffs = [1.5f32, 0.0f32];
+        let mask = compose_yolo_seg_masks(
+            &[(&obj, &coeffs)],
+            &protos,
+            proto_c,
+            proto_h,
+            proto_w,
+            640,
+            640,
+            0.0,
+            140.0,
+            0.5,
+            1280,
+            720,
+            64,
+            36,
+        );
+        assert_eq!(mask.len(), 64 * 36);
+        let center_val = mask[18 * 64 + 32];
+        let corner_val = mask[0];
+        assert_eq!(center_val, 255, "Center inside player mask should be opaque, got {}", center_val);
+        assert_eq!(corner_val, 0, "Outside tight box should remain 0, got {}", corner_val);
+    }
+
+    #[test]
+    fn test_yolo26_seg_loads_and_infers_dummy_frame() {
+        let path = resolve_seg_model_path(None).expect("seg model should resolve");
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        println!("Testing seg model: {}", fname);
+        assert!(fname.contains("yolo26s-seg"), "Expected yolo26s-seg.onnx preferred, got {}", fname);
+        let rgb = vec![120u8; 640 * 360 * 3];
+        let t0 = std::time::Instant::now();
+        let (alpha, boxes) = with_seg_session(&path, |sess, in_w, in_h, is_yolo| {
+            assert!(is_yolo, "Session must be detected as YOLO-Seg");
+            println!(
+                "YOLO26-Seg input={}x{}, outputs={}",
+                in_w,
+                in_h,
+                sess.outputs().len()
+            );
+            segment_frame_yolo26_seg_1pass(sess, &rgb, 640, 360, in_w, in_h, 640, 360, None, 12)
+        })
+        .expect("YOLO26-Seg 1-pass inference should succeed");
+        println!(
+            "YOLO26-Seg dummy inference: {} boxes in {:.1}ms",
+            boxes.len(),
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+        assert_eq!(alpha.len(), 640 * 360);
     }
 }

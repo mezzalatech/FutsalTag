@@ -1,6 +1,12 @@
 // 3D Pitch Homography Calibration & Perspective Geometry (Once Sport Clean-Room Equivalent)
 // Calibrates 2D broadcast camera perspective to FIFA Futsal Pitch (40m x 20m)
-import type { Point2D, TemporalCalibrationFrame } from '$lib/types';
+import type {
+  DrawingElement,
+  DrawingToolType,
+  Point2D,
+  TemporalCalibrationFrame,
+  VideoTagEvent,
+} from '$lib/types';
 import {
   computeHomography,
   applyHomography,
@@ -212,4 +218,111 @@ export function interpolateCalibrationAtTime(
     }
   }
   return fallback;
+}
+
+const NON_COURT_ANCHOR_TOOLS = new Set<DrawingToolType>([
+  'select',
+  'note-text',
+  'text-note',
+  'timer-overlay',
+  'mini-radar',
+  'magnifier',
+]);
+
+export function isCourtAnchorableTool(type: DrawingToolType): boolean {
+  return !NON_COURT_ANCHOR_TOOLS.has(type);
+}
+
+/**
+ * Reproject a normalized canvas point from anchor frame homography to target frame homography
+ * without clamping to [0,40]x[0,20], so points outside calibrated corners pan accurately.
+ */
+export function reprojectPointAcrossCourtHomography(
+  pt: Point2D,
+  anchorCal: CalibrationResult,
+  targetCal: CalibrationResult
+): Point2D {
+  const Hinv = anchorCal.H_inv;
+  const H = targetCal.H;
+  const w1 = Hinv[6] * pt.x + Hinv[7] * pt.y + Hinv[8];
+  if (!Number.isFinite(w1) || Math.abs(w1) < 1e-4) return pt;
+  const mx = (Hinv[0] * pt.x + Hinv[1] * pt.y + Hinv[2]) / w1;
+  const my = (Hinv[3] * pt.x + Hinv[4] * pt.y + Hinv[5]) / w1;
+
+  const w2 = H[6] * mx + H[7] * my + H[8];
+  if (!Number.isFinite(w2) || Math.abs(w2) < 1e-4) return pt;
+  const nx = (H[0] * mx + H[1] * my + H[2]) / w2;
+  const ny = (H[3] * mx + H[4] * my + H[5]) / w2;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || nx < -1.5 || nx > 2.5 || ny < -1.5 || ny > 2.5) {
+    return pt;
+  }
+  return { x: nx, y: ny };
+}
+
+export interface CourtPanResolveOptions {
+  frames?: TemporalCalibrationFrame[] | null;
+  fallbackAnchorTime?: number | null;
+  targetHomography?: CalibrationResult | null;
+}
+
+export function resolveClipHomographyAtTime(
+  clip: Pick<VideoTagEvent, 'courtCalibrationPoints' | 'courtCalibrationFrames'> | null | undefined,
+  time: number
+): CalibrationResult | null {
+  if (!clip) return null;
+  if (clip.courtCalibrationFrames && clip.courtCalibrationFrames.length > 0) {
+    const fallback = clip.courtCalibrationPoints ?? clip.courtCalibrationFrames[0];
+    return calculatePitchCalibration(
+      interpolateCalibrationAtTime(clip.courtCalibrationFrames, time, fallback)
+    );
+  }
+  if (clip.courtCalibrationPoints) {
+    return calculatePitchCalibration(clip.courtCalibrationPoints);
+  }
+  return null;
+}
+
+export function resolveCourtPanningPoints(
+  el: DrawingElement,
+  basePts: Point2D[],
+  time: number,
+  opts?: CourtPanResolveOptions
+): { points: Point2D[]; controlPoint?: Point2D } {
+  const frames = opts?.frames;
+  if (
+    !frames ||
+    frames.length < 2 ||
+    el.lockToCourt === false ||
+    !isCourtAnchorableTool(el.type) ||
+    (el.keyframes?.length ?? 0) > 0
+  ) {
+    return { points: basePts, controlPoint: el.controlPoint };
+  }
+
+  const anchorTime = el.courtAnchorTime ?? opts?.fallbackAnchorTime ?? frames[0].time;
+  if (Math.abs(time - anchorTime) < 1e-4) {
+    return { points: basePts, controlPoint: el.controlPoint };
+  }
+
+  const anchorCal = calculatePitchCalibration(
+    interpolateCalibrationAtTime(frames, anchorTime, frames[0])
+  );
+  const targetCal =
+    opts?.targetHomography ??
+    calculatePitchCalibration(interpolateCalibrationAtTime(frames, time, frames[0]));
+  if (!anchorCal || !targetCal) {
+    return { points: basePts, controlPoint: el.controlPoint };
+  }
+
+  const points = basePts.map((pt, idx) =>
+    el.pointTracks?.[idx]?.length
+      ? pt
+      : reprojectPointAcrossCourtHomography(pt, anchorCal, targetCal)
+  );
+  const controlPoint =
+    el.controlPoint && !el.pointTracks && !el.keyframes?.length
+      ? reprojectPointAcrossCourtHomography(el.controlPoint, anchorCal, targetCal)
+      : el.controlPoint;
+
+  return { points, controlPoint };
 }

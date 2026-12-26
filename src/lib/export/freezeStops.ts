@@ -1,7 +1,168 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ChromaFloorConfig, FreezeStop, SpeedSegment, VideoTagEvent } from '$lib/types';
-import { renderDrawingsToDataUrl, renderDrawingsToRgba } from '$lib/export/telestrationRenderer';
+import type {
+  ChromaFloorConfig,
+  DrawingElement,
+  FreezeStop,
+  PlayerSilhouetteMask,
+  Point2D,
+  SpeedSegment,
+  VideoTagEvent,
+} from '$lib/types';
+import {
+  isFloorElType,
+  renderDrawingsToDataUrl,
+  renderDrawingsToRgba,
+} from '$lib/export/telestrationRenderer';
+import { resolveClipHomographyAtTime } from '$lib/pitch/homographyCalibration';
+import {
+  checkSegModelStatus,
+  segmentPlayersInFrameOnnx,
+  segmentPlayersRangeOnnx,
+} from '$lib/tracking/multiPlayerTracker';
 import type { WatermarkExportPayload } from '$lib/export/watermark';
+
+export interface ClipSilhouetteContext {
+  getMaskAtTime: (t: number) => PlayerSilhouetteMask | null;
+  maskCount: number;
+}
+
+let cachedSegModelAvailable: boolean | null = null;
+
+async function isSegModelAvailable(): Promise<boolean> {
+  if (cachedSegModelAvailable !== null) return cachedSegModelAvailable;
+  try {
+    const status = await checkSegModelStatus();
+    cachedSegModelAvailable = Boolean(status.available);
+    return cachedSegModelAvailable;
+  } catch {
+    return false;
+  }
+}
+
+export async function prepareClipAiSilhouetteMasks(opts: {
+  inputPath: string | null;
+  startTime: number;
+  endTime: number;
+  drawings: DrawingElement[];
+  chromaConfig?: ChromaFloorConfig | null;
+  isAnimated: boolean;
+  overlayFps: number;
+  freezeStops?: FreezeStop[];
+  hasCourtPanning?: boolean;
+  onStatus?: (msg: string) => void;
+  isCancelled?: () => boolean;
+}): Promise<ClipSilhouetteContext> {
+  const emptyCtx: ClipSilhouetteContext = { getMaskAtTime: () => null, maskCount: 0 };
+  if (
+    !opts.inputPath ||
+    !opts.chromaConfig?.enabled ||
+    (opts.chromaConfig.mode ?? 'ai-silhouette') !== 'ai-silhouette'
+  ) {
+    return emptyCtx;
+  }
+  const floorElements = opts.drawings.filter((d) => d.isChromaFloor ?? isFloorElType(d.type));
+  if (floorElements.length === 0) return emptyCtx;
+  if (!(await isSegModelAvailable())) return emptyCtx;
+
+  const masks: PlayerSilhouetteMask[] = [];
+  if (opts.isAnimated) {
+    let segStart = opts.endTime;
+    let segEnd = opts.startTime;
+    const floorRois: [number, number, number, number][] = [];
+    const pad = 0.08;
+    for (const el of floorElements) {
+      const s = typeof el.timeStart === 'number' ? el.timeStart : opts.startTime;
+      const e = typeof el.timeEnd === 'number' ? el.timeEnd : opts.endTime;
+      if (s < segStart) segStart = s;
+      if (e > segEnd) segEnd = e;
+
+      if (!opts.hasCourtPanning) {
+        const pts: Point2D[] = [
+          ...(el.points ?? []),
+          ...(el.keyframes ?? []).map((k) => ({ x: k.x, y: k.y })),
+          ...Object.values(el.pointTracks ?? {})
+            .flat()
+            .map((k) => ({ x: k.x, y: k.y })),
+        ];
+        if (pts.length > 0) {
+          let minX = 1;
+          let minY = 1;
+          let maxX = 0;
+          let maxY = 0;
+          for (const pt of pts) {
+            if (pt.x < minX) minX = pt.x;
+            if (pt.y < minY) minY = pt.y;
+            if (pt.x > maxX) maxX = pt.x;
+            if (pt.y > maxY) maxY = pt.y;
+          }
+          floorRois.push([
+            Math.max(0, minX - pad),
+            Math.max(0, minY - pad),
+            Math.min(1, maxX + pad),
+            Math.min(1, maxY + pad),
+          ]);
+        }
+      }
+    }
+    segStart = Math.max(opts.startTime, segStart - 0.15);
+    segEnd = Math.min(opts.endTime, Math.max(segStart + 0.3, segEnd + 0.15));
+
+    opts.onStatus?.('Memproses AI Siluet Pemain (YOLO26-S Seg ONNX)...');
+    let unlistenSeg: (() => void) | null = null;
+    try {
+      if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+        const { listen } = await import('@tauri-apps/api/event');
+        unlistenSeg = await listen<{ current: number; total: number }>('seg-progress', (ev) => {
+          if (!opts.isCancelled?.()) {
+            opts.onStatus?.(`Memproses AI Siluet Pemain (${ev.payload.current}/${ev.payload.total} frame)...`);
+          }
+        });
+      }
+      const res = await segmentPlayersRangeOnnx(
+        opts.inputPath,
+        segStart,
+        segEnd,
+        Math.min(15, opts.overlayFps),
+        opts.hasCourtPanning ? undefined : floorRois,
+        12
+      );
+      masks.push(...res);
+    } finally {
+      unlistenSeg?.();
+    }
+  } else {
+    const stops = opts.freezeStops ?? [];
+    const seenTimes: number[] = [];
+    for (let i = 0; i < stops.length; i++) {
+      if (opts.isCancelled?.()) {
+        throw new Error('Ekspor dibatalkan oleh pengguna.');
+      }
+      const t = stops[i].time;
+      if (seenTimes.some((prev) => Math.abs(prev - t) <= 0.05)) continue;
+      seenTimes.push(t);
+      opts.onStatus?.(`Memproses AI Siluet Jeda #${seenTimes.length} (YOLO26-S Seg ONNX)...`);
+      const m = await segmentPlayersInFrameOnnx(opts.inputPath, t);
+      if (m) masks.push(m);
+    }
+  }
+
+  return {
+    maskCount: masks.length,
+    getMaskAtTime(t: number): PlayerSilhouetteMask | null {
+      if (masks.length === 0) return null;
+      let best = masks[0];
+      let minD = Math.abs(best.time - t);
+      for (const m of masks) {
+        const d = Math.abs(m.time - t);
+        if (d < minD) {
+          minD = d;
+          best = m;
+        }
+      }
+      return minD <= 0.45 ? best : null;
+    },
+  };
+}
 
 export interface FreezeStopExportPayload {
   time: number;
@@ -144,7 +305,7 @@ export async function exportAnimatedTelestrationFrames(opts: {
 }): Promise<{ seqDir: string; overlayFps: number }> {
   const { tag, width, height, chromaConfig, prefix = 'futsaltag_anim' } = opts;
   const clipDur = Math.max(0.4, tag.endTime - tag.startTime);
-  const overlayFps = opts.fps ?? (clipDur <= 15 ? 15 : 12);
+  const overlayFps = opts.fps ?? (clipDur <= 15 ? 25 : 20);
   const totalFrames = Math.max(2, Math.ceil(clipDur * overlayFps));
   const tempDir = await invoke<string>('get_temp_dir');
   const sep = tempDir.endsWith('/') || tempDir.endsWith('\\') ? '' : '/';
@@ -202,9 +363,18 @@ export async function burnAnimatedTelestrationPipe(opts: {
   ) => Uint8Array | null | Promise<Uint8Array | null>;
   tag?: Pick<
     VideoTagEvent,
-    'startTime' | 'endTime' | 'drawings' | 'voiceoverTranscript' | 'subtitleCues' | 'burnSubtitle'
+    | 'startTime'
+    | 'endTime'
+    | 'drawings'
+    | 'voiceoverTranscript'
+    | 'subtitleCues'
+    | 'burnSubtitle'
+    | 'courtCalibrationPoints'
+    | 'courtCalibrationFrames'
+    | 'courtCalibrationAnchorTime'
   >;
   chromaConfig?: ChromaFloorConfig | null;
+  getSilhouetteMaskAtTime?: (t: number) => PlayerSilhouetteMask | null;
   isCancelled?: () => boolean;
   onProgress?: (frameIdx: number, totalFrames: number) => void | Promise<void>;
 }): Promise<string> {
@@ -247,7 +417,11 @@ export async function burnAnimatedTelestrationPipe(opts: {
           opts.overlayHeight,
           t,
           {
+            homographyResult: resolveClipHomographyAtTime(opts.tag, t),
+            courtCalibrationFrames: opts.tag.courtCalibrationFrames ?? null,
+            courtCalibrationAnchorTime: opts.tag.courtCalibrationAnchorTime ?? null,
             chromaConfig: opts.chromaConfig,
+            silhouetteMask: opts.getSilhouetteMaskAtTime?.(t) ?? null,
             clipStartTime: opts.tag.startTime,
             clipEndTime: opts.tag.endTime,
             subtitleText: opts.tag.voiceoverTranscript,

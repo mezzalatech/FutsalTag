@@ -135,7 +135,7 @@
   let isInstallingUpdate = $state(false);
   let updateProgress = $state(0);
   let updateError = $state<string | null>(null);
-  let appVersion = $state<string>(pkg.version || "0.4.0");
+  let appVersion = $state<string>(pkg.version || "0.4.1");
   let isAboutOpen = $state(false);
   const isProjectorWindow =
     typeof window !== "undefined" &&

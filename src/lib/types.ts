@@ -129,6 +129,8 @@ export interface DrawingElement {
   cameraZoomTarget?: CameraZoomTarget;
   pointTracks?: Record<number, TrackingKeyframe[]>; // Multi-point binding (index -> keyframes)
   pointTrackIds?: Record<number, string>;           // Track IDs bound per point index
+  courtAnchorTime?: number; // Video timestamp when static floor points were placed/edited
+  lockToCourt?: boolean;    // Follow tracked camera panning homography when true/unset
 }
 
 export interface TacticalStep {
@@ -355,6 +357,9 @@ export interface VideoTagEvent {
   subtitleCues?: SubtitleCue[];
   burnSubtitle?: boolean;
   courtCoord?: Point2D;       // Tactical pitch location (0..40m, 0..20m) for heatmap
+  courtCalibrationPoints?: { tl: Point2D; tr: Point2D; br: Point2D; bl: Point2D };
+  courtCalibrationFrames?: TemporalCalibrationFrame[];
+  courtCalibrationAnchorTime?: number;
   analystName?: string;       // Nama analis / laptop sumber (e.g. 'Laptop B', 'Coach Dimas')
   sourceProjectId?: string;   // ID atau nama berkas proyek sumber saat digabungkan
 }

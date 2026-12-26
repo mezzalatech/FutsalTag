@@ -5,6 +5,7 @@
   import { projectStore, isTauriDesktop } from '$lib/stores/projectStore.svelte';
   import type { FreezeStop, Point2D, PresentationSlide, VideoTagEvent } from '$lib/types';
   import { renderDrawingsToCanvas } from '$lib/export/telestrationRenderer';
+  import { resolveClipHomographyAtTime } from '$lib/pitch/homographyCalibration';
   import { getEffectiveFreezeStopsForTag } from '$lib/export/freezeStops';
   import TacticalBoard from '$lib/components/TacticalBoard.svelte';
   import ClipFilterBar from '$lib/components/ClipFilterBar.svelte';
@@ -532,6 +533,9 @@
       if (liveTag.drawings?.length) {
         renderDrawingsToCanvas(ctx, liveTag.drawings, w, h, currentTime, {
           videoEl,
+          homographyResult: resolveClipHomographyAtTime(liveTag, currentTime),
+          courtCalibrationFrames: liveTag.courtCalibrationFrames ?? null,
+          courtCalibrationAnchorTime: liveTag.courtCalibrationAnchorTime ?? null,
           chromaConfig: currentSlide.chromaFloorConfig ?? projectStore.chromaFloorConfig,
           clipStartTime: bounds.start,
           clipEndTime: bounds.end,

@@ -44,7 +44,7 @@
   }
 
   let {
-    appVersion = "0.4.0",
+    appVersion = "0.4.1",
     onOpenTeamDatabase,
     onOpenSeasonAnalytics,
     onOpenAbout,

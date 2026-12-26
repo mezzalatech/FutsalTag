@@ -15,6 +15,7 @@ import type {
   SubtitleCue,
   FreezeStop,
   SpeedSegment,
+  TemporalCalibrationFrame,
   WatermarkConfig,
   VerticalFrameConfig,
   VerticalFrameSavedPreset,
@@ -1857,6 +1858,9 @@ class ProjectStore {
       freezeStops?: FreezeStop[];
       speedSegments?: SpeedSegment[];
       appendCleanReplay?: boolean;
+      courtCalibrationPoints?: VideoTagEvent['courtCalibrationPoints'] | null;
+      courtCalibrationFrames?: TemporalCalibrationFrame[] | null;
+      courtCalibrationAnchorTime?: number | null;
     }
   ) {
     const tag = this.tags.find((t) => t.id === clipId);
@@ -1888,6 +1892,20 @@ class ProjectStore {
       if (freezeMeta?.appendCleanReplay !== undefined) {
         updated.appendCleanReplay = freezeMeta.appendCleanReplay;
       }
+      if (freezeMeta?.courtCalibrationPoints !== undefined) {
+        updated.courtCalibrationPoints = freezeMeta.courtCalibrationPoints
+          ? JSON.parse(JSON.stringify(freezeMeta.courtCalibrationPoints))
+          : undefined;
+      }
+      if (freezeMeta?.courtCalibrationFrames !== undefined) {
+        updated.courtCalibrationFrames =
+          freezeMeta.courtCalibrationFrames && freezeMeta.courtCalibrationFrames.length > 0
+            ? JSON.parse(JSON.stringify(freezeMeta.courtCalibrationFrames))
+            : undefined;
+      }
+      if (freezeMeta?.courtCalibrationAnchorTime !== undefined) {
+        updated.courtCalibrationAnchorTime = freezeMeta.courtCalibrationAnchorTime ?? undefined;
+      }
       if (voiceoverAudioBase64 !== undefined) {
         updated.voiceoverAudioBase64 = voiceoverAudioBase64;
       }
@@ -1915,6 +1933,9 @@ class ProjectStore {
       freezeStops?: FreezeStop[];
       speedSegments?: SpeedSegment[];
       appendCleanReplay?: boolean;
+      courtCalibrationPoints?: VideoTagEvent['courtCalibrationPoints'] | null;
+      courtCalibrationFrames?: TemporalCalibrationFrame[] | null;
+      courtCalibrationAnchorTime?: number | null;
     }
   ) {
     this.saveTelestration(

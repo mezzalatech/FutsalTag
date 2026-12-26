@@ -56,6 +56,7 @@
     renderDrawingsToCanvas,
     renderDrawingsToDataUrl,
   } from "$lib/export/telestrationRenderer";
+  import { resolveClipHomographyAtTime } from "$lib/pitch/homographyCalibration";
   import {
     renderClipTitleCardDataUrl,
     renderTitleSlideDataUrl,
@@ -67,6 +68,7 @@
     toSpeedSegmentsExportPayload,
     estimateClipRenderedDuration,
     burnAnimatedTelestrationPipe,
+    prepareClipAiSilhouetteMasks,
     type FreezeStopExportPayload,
   } from "$lib/export/freezeStops";
   import { buildWatermarkExportPayload } from "$lib/export/watermark";
@@ -681,6 +683,9 @@
         : clip.tag.startTime;
       renderDrawingsToCanvas(ctx, clip.tag.drawings, w, h, ct, {
         videoEl: presentationVideoEl,
+        homographyResult: resolveClipHomographyAtTime(clip.tag, ct),
+        courtCalibrationFrames: clip.tag.courtCalibrationFrames ?? null,
+        courtCalibrationAnchorTime: clip.tag.courtCalibrationAnchorTime ?? null,
         chromaConfig: clip.chromaFloorConfig ?? projectStore.chromaFloorConfig,
         clipStartTime: clip.tag.startTime,
         clipEndTime: clip.tag.endTime,
@@ -1207,6 +1212,34 @@
                 ]
               : null;
 
+          const isAnimated =
+            hasDrawings &&
+            (hasAnimatedTelestration(
+              drawings,
+              tag.startTime,
+              tag.endTime,
+              tag.courtCalibrationFrames,
+            ) ||
+              effectiveStops.length === 0);
+          const overlayFps = clipDur <= 15 ? 25 : 20;
+          const silCtx = hasDrawings
+            ? await prepareClipAiSilhouetteMasks({
+                inputPath,
+                startTime: tag.startTime,
+                endTime: tag.endTime,
+                drawings,
+                chromaConfig,
+                isAnimated,
+                overlayFps,
+                freezeStops: effectiveStops,
+                hasCourtPanning: (tag.courtCalibrationFrames?.length ?? 0) > 1,
+                isCancelled: () => isExportCancelled,
+                onStatus: (m) => {
+                  exportStatusMessage = `${currentStepLabel} — ${m}`;
+                },
+              })
+            : { getMaskAtTime: () => null, maskCount: 0 };
+
           const freezeStopsPayload: FreezeStopExportPayload[] =
             effectiveStops.map((st) => ({
               time: st.time,
@@ -1219,7 +1252,16 @@
                       renderH,
                       st.time,
                       {
+                        homographyResult: resolveClipHomographyAtTime(
+                          tag,
+                          st.time,
+                        ),
+                        courtCalibrationFrames:
+                          tag.courtCalibrationFrames ?? null,
+                        courtCalibrationAnchorTime:
+                          tag.courtCalibrationAnchorTime ?? null,
                         chromaConfig,
+                        silhouetteMask: silCtx.getMaskAtTime(st.time),
                         clipStartTime: tag.startTime,
                         clipEndTime: tag.endTime,
                         subtitleText: tag.voiceoverTranscript,
@@ -1231,9 +1273,6 @@
                   : null,
             }));
 
-          const isAnimated =
-            hasDrawings &&
-            hasAnimatedTelestration(drawings, tag.startTime, tag.endTime);
           const speedSegmentsPayload = toSpeedSegmentsExportPayload(tag);
           const hasSpeeds = speedSegmentsPayload.length > 0;
           const needsFormatPass =
@@ -1293,7 +1332,6 @@
           }
 
           if (isAnimated) {
-            const overlayFps = clipDur <= 15 ? 15 : 12;
             await burnAnimatedTelestrationPipe({
               inputPath,
               outputPath: burnOutputPath,
@@ -1322,8 +1360,12 @@
                 voiceoverTranscript: tag.voiceoverTranscript,
                 subtitleCues: tag.subtitleCues,
                 burnSubtitle: tag.burnSubtitle,
+                courtCalibrationPoints: tag.courtCalibrationPoints,
+                courtCalibrationFrames: tag.courtCalibrationFrames,
+                courtCalibrationAnchorTime: tag.courtCalibrationAnchorTime,
               },
               chromaConfig,
+              getSilhouetteMaskAtTime: silCtx.getMaskAtTime,
               isCancelled: () => isExportCancelled,
               onProgress: async (fi, totalFrames) => {
                 if (fi % 4 === 0) {

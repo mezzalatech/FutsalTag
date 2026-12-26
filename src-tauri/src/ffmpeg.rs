@@ -5,11 +5,22 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
+
+static TEMP_NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn unique_temp_nonce() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = TEMP_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{}_{}_{}", ms, std::process::id(), seq)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VideoInfo {
@@ -854,10 +865,7 @@ fn decode_base64_to_temp(b64: &str, prefix: &str, ext: &str) -> Result<PathBuf, 
     let bytes = BASE64_STANDARD
         .decode(clean.trim())
         .map_err(|e| format!("Gagal decode base64 {}: {}", prefix, e))?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let now = unique_temp_nonce();
     let p = std::env::temp_dir().join(format!("{}_{}.{}", prefix, now, ext));
     fs::write(&p, bytes).map_err(|e| format!("Gagal menulis file temp {}: {}", prefix, e))?;
     Ok(p)
@@ -1150,10 +1158,7 @@ fn apply_watermark_overlay_ffmpeg(
         return Ok(());
     };
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let now = unique_temp_nonce();
     let wm_out = std::env::temp_dir().join(format!("futsaltag_wm_out_{}.mp4", now));
     let mut cleanup = TempCleanup(vec![pw.png_path.clone(), wm_out.clone()]);
 
@@ -1446,10 +1451,7 @@ pub fn render_frames_mp4_ffmpeg_sync(
     ensure_parent_dir(&output_path)?;
 
     let safe_fps = fps.clamp(10, 60);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let now = unique_temp_nonce();
     let temp_dir = std::env::temp_dir().join(format!("futsaltag_frames_{}", now));
     fs::create_dir_all(&temp_dir)
         .map_err(|e| format!("Gagal membuat folder frame sementara: {}", e))?;
@@ -1565,10 +1567,7 @@ pub fn concat_playlist_ffmpeg_sync(
     }
     ensure_parent_dir(&output_path)?;
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let now = unique_temp_nonce();
     let temp_list_path = std::env::temp_dir().join(format!("futsaltag_concat_{}.txt", now));
     let mut cleanup = TempCleanup(vec![temp_list_path.clone()]);
     if cleanup_inputs.unwrap_or(false) {
@@ -1678,10 +1677,7 @@ pub fn merge_source_videos_ffmpeg_sync(
         return Ok(output_path);
     }
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let now = unique_temp_nonce();
     let temp_list = std::env::temp_dir().join(format!("futsaltag_merge_src_{}.txt", now));
     let mut cleanup = TempCleanup(vec![temp_list.clone()]);
 
@@ -1782,10 +1778,7 @@ pub fn burn_telestration_clip_ffmpeg_sync(
     let info = probe_video_info(&input_path)?;
     let (out_w, out_h) = target_dimensions(target_height);
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let now = unique_temp_nonce();
     let temp_dir = std::env::temp_dir();
     let mut cleanup = TempCleanup(Vec::new());
 
@@ -2593,10 +2586,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
     let (fit_w, fit_h, off_x, off_y) = fit_dimensions_in_box(info.width, info.height, out_w, out_h);
     let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let now = unique_temp_nonce();
     let temp_dir = std::env::temp_dir();
     let mut cleanup = TempCleanup(Vec::new());
 
@@ -2696,7 +2686,7 @@ pub fn burn_animated_telestration_clip_ffmpeg_sync(
         append_clean_replay,
         speed_segments,
         watermark,
-        now,
+        &now,
         &mut cleanup,
     )
 }
@@ -2722,7 +2712,7 @@ fn finalize_animated_moving_mp4(
     append_clean_replay: Option<bool>,
     speed_segments: Option<Vec<SpeedSegmentSpec>>,
     watermark: Option<WatermarkSpec>,
-    now: u128,
+    now: &str,
     cleanup: &mut TempCleanup,
 ) -> Result<String, String> {
     let temp_dir = std::env::temp_dir();
@@ -2940,12 +2930,9 @@ pub fn start_animated_overlay_pipe_sync(
     let (fit_w, fit_h, off_x, off_y) = fit_dimensions_in_box(info.width, info.height, out_w, out_h);
     let (vcodec, vflags) = encoder_flags_for_dimensions(out_w, out_h);
 
-    let now_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let session_id = format!("pipe_{}_{}", now_nanos, std::process::id());
-    let moving_path = std::env::temp_dir().join(format!("futsaltag_pipe_moving_{}.mp4", now_nanos));
+    let now_nonce = unique_temp_nonce();
+    let session_id = format!("pipe_{}", now_nonce);
+    let moving_path = std::env::temp_dir().join(format!("futsaltag_pipe_moving_{}.mp4", now_nonce));
     let moving_str = moving_path.to_string_lossy().to_string();
 
     let dur_total = duration_sec.max(0.2);
@@ -3159,10 +3146,7 @@ pub fn finish_animated_overlay_pipe_sync(
 
     ensure_parent_dir(&output_path)?;
     let moving_str = session.moving_path.to_string_lossy().to_string();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let now = unique_temp_nonce();
 
     finalize_animated_moving_mp4(
         &session.input_path,
@@ -3184,7 +3168,7 @@ pub fn finish_animated_overlay_pipe_sync(
         append_clean_replay,
         speed_segments,
         watermark,
-        now,
+        &now,
         &mut cleanup,
     )
 }
@@ -5597,5 +5581,23 @@ DirectShow audio devices
         let slow_out = run_command_output_with_timeout(slow, Duration::from_millis(150));
         assert!(slow_out.is_none(), "slow command should time out");
         assert!(t0.elapsed() < Duration::from_millis(1500), "timeout took too long: {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn test_unique_temp_nonce_never_collides_across_threads() {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..32).map(|_| unique_temp_nonce()).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut set = std::collections::HashSet::new();
+        for h in handles {
+            for n in h.join().expect("nonce thread should finish") {
+                set.insert(n);
+            }
+        }
+        assert_eq!(set.len(), 256, "unique_temp_nonce collided across threads");
     }
 }

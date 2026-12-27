@@ -1228,6 +1228,7 @@
         }
       }
       notifyUser(`Selesai! ${targets.length} klip diekspor ke ${targetDir}`);
+      projectStore.notifyMp4ExportCompleted();
     } catch (err: any) {
       notifyUser(`Ekspor massal gagal: ${err?.message || err}`);
     } finally {
@@ -1525,6 +1526,7 @@
         });
       }
       notifyUser(`Klip MP4 berhasil disimpan!`);
+      projectStore.notifyMp4ExportCompleted();
     } catch (err: any) {
       notifyUser(`Quick Export gagal: ${err?.message || err}`);
     } finally {

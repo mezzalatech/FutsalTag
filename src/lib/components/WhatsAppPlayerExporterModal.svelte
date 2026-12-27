@@ -290,6 +290,7 @@
       progress = 100;
       statusMessage = `Berhasil! Paket video WhatsApp tersimpan: ${outPath}`;
       successFilePath = outPath;
+      projectStore.notifyMp4ExportCompleted();
     } catch (err: any) {
       statusMessage = `Gagal ekspor: ${err?.message || err}`;
     } finally {

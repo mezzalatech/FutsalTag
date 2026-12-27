@@ -4020,6 +4020,7 @@
       }
 
       exportNotice = `Klip berhasil diekspor ke: ${outPath}`;
+      projectStore.notifyMp4ExportCompleted();
       setTimeout(() => (exportNotice = null), 6000);
     } catch (err: any) {
       exportNotice = `Gagal ekspor: ${err?.message || err}`;

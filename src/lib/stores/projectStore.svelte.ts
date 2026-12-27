@@ -33,6 +33,11 @@ import { sortPresentationSlides, type ClipSortMode } from '$lib/utils/clipSort';
 
 const VERTICAL_FRAME_STORAGE_KEY = 'futsaltag_vertical_frame_v1';
 const VERTICAL_FRAME_PRESETS_STORAGE_KEY = 'futsaltag_vertical_frame_presets_v1';
+const MP4_EXPORT_DONATE_COUNT_KEY = 'futsaltag_mp4_export_count_v1';
+
+export function shouldTriggerExportDonatePrompt(count: number): boolean {
+  return count > 0 && count % 3 === 0;
+}
 
 export const DEFAULT_VERTICAL_FRAME_CONFIG: VerticalFrameConfig = {
   mode: 'pro-card',
@@ -321,6 +326,25 @@ class ProjectStore {
   substitutions = $state<SubstitutionEvent[]>([]);
   lastAutoSaveAt = $state<string | null>(null);
   autoSaveMeta = $state<{ title: string; tagCount: number; savedAt: string } | null>(null);
+  donatePromptNonce = $state(0);
+  donatePromptReason = $state<'startup' | 'export' | 'manual'>('manual');
+  lastExportCountForDonate = $state(0);
+
+  notifyMp4ExportCompleted() {
+    let next = this.lastExportCountForDonate + 1;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const prev = Number(localStorage.getItem(MP4_EXPORT_DONATE_COUNT_KEY) || '0');
+        next = (Number.isFinite(prev) && prev >= 0 ? Math.floor(prev) : 0) + 1;
+        localStorage.setItem(MP4_EXPORT_DONATE_COUNT_KEY, String(next));
+      }
+    } catch {}
+    this.lastExportCountForDonate = next;
+    if (shouldTriggerExportDonatePrompt(next)) {
+      this.donatePromptReason = 'export';
+      this.donatePromptNonce += 1;
+    }
+  }
 
   // Broadcast Chroma-Key & AI Silhouette Court Masking Config
   chromaFloorConfig = $state<ChromaFloorConfig>({

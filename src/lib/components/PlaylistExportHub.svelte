@@ -1558,6 +1558,7 @@
           exportProgress = 100;
           exportStatusMessage = `Selesai! Kompilasi video tersimpan di: ${finalPath}`;
           exportSuccessPath = finalPath;
+          projectStore.notifyMp4ExportCompleted();
         } else {
           const targetDir = await open({
             title:
@@ -1611,6 +1612,7 @@
           exportProgress = 100;
           exportStatusMessage = `Selesai! ${clips.length} klip tersimpan di folder: ${targetDir}`;
           exportSuccessPath = targetDir;
+          projectStore.notifyMp4ExportCompleted();
         }
       } else {
         for (let p = 20; p <= 100; p += 20) {

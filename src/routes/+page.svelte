@@ -35,6 +35,7 @@
     Crown,
     Info,
     ExternalLink,
+    Heart,
   } from "lucide-svelte";
   import pkg from "../../package.json";
   import {
@@ -135,11 +136,79 @@
   let isInstallingUpdate = $state(false);
   let updateProgress = $state(0);
   let updateError = $state<string | null>(null);
-  let appVersion = $state<string>(pkg.version || "0.4.1");
+  let appVersion = $state<string>(pkg.version || "0.4.2");
   let isAboutOpen = $state(false);
+  let isDonateOpen = $state(false);
+  let donateModalReason = $state<"startup" | "export" | "manual">("manual");
+  let hideStartupDonate30d = $state(false);
+  const STARTUP_DONATE_SNOOZE_KEY = "futsaltag_hide_startup_donate_until_v1";
+  const STARTUP_DONATE_SNOOZE_MS = 30 * 24 * 60 * 60 * 1000;
   const isProjectorWindow =
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).get("screen") === "presenter";
+  let showSplash = $state(!isProjectorWindow);
+  let isSplashLeaving = $state(false);
+  let splashHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  let splashFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastHandledDonateNonce = 0;
+
+  function isStartupDonateSnoozed(): boolean {
+    if (typeof localStorage === "undefined") return false;
+    try {
+      const raw = localStorage.getItem(STARTUP_DONATE_SNOOZE_KEY);
+      return Number(raw || "0") > Date.now();
+    } catch {
+      return false;
+    }
+  }
+
+  function openDonateModal(reason: "startup" | "export" | "manual" = "manual") {
+    donateModalReason = reason;
+    hideStartupDonate30d = false;
+    isDonateOpen = true;
+  }
+
+  function closeDonateModal() {
+    if (donateModalReason === "startup" && hideStartupDonate30d) {
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(
+            STARTUP_DONATE_SNOOZE_KEY,
+            String(Date.now() + STARTUP_DONATE_SNOOZE_MS),
+          );
+        }
+      } catch {}
+    }
+    hideStartupDonate30d = false;
+    isDonateOpen = false;
+  }
+
+  function dismissSplash(openStartupDonate: boolean = true) {
+    if (splashHoldTimer) {
+      clearTimeout(splashHoldTimer);
+      splashHoldTimer = null;
+    }
+    if (splashFadeTimer) {
+      clearTimeout(splashFadeTimer);
+      splashFadeTimer = null;
+    }
+    if (!showSplash) return;
+    showSplash = false;
+    isSplashLeaving = false;
+    if (openStartupDonate && !isProjectorWindow && !isStartupDonateSnoozed()) {
+      openDonateModal("startup");
+    }
+  }
+
+  $effect(() => {
+    const nonce = projectStore.donatePromptNonce;
+    if (!isProjectorWindow && nonce > lastHandledDonateNonce) {
+      lastHandledDonateNonce = nonce;
+      if (!showSplash) {
+        openDonateModal(projectStore.donatePromptReason);
+      }
+    }
+  });
 
   async function openArfLabs() {
     const url = "https://arflabs.web.id";
@@ -243,7 +312,12 @@
         e.preventDefault();
         handleNewProject();
       } else if (e.key === "Escape") {
+        if (showSplash) {
+          dismissSplash(true);
+          return;
+        }
         if (isAboutOpen) isAboutOpen = false;
+        if (isDonateOpen) closeDonateModal();
         if (isEditMetaOpen) isEditMetaOpen = false;
       }
     };
@@ -323,6 +397,13 @@
         .catch(() => {});
     }
 
+    if (!isProjectorWindow && showSplash) {
+      splashHoldTimer = setTimeout(() => {
+        isSplashLeaving = true;
+        splashFadeTimer = setTimeout(() => dismissSplash(true), 260);
+      }, 1350);
+    }
+
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("keydown", onWindowKeyDown);
     window.addEventListener("click", onWindowClick);
@@ -330,6 +411,8 @@
       disposed = true;
       unlistenClose?.();
       unlistenExit?.();
+      if (splashHoldTimer) clearTimeout(splashHoldTimer);
+      if (splashFadeTimer) clearTimeout(splashFadeTimer);
       clearTimeout(updateTimer);
       clearInterval(timer);
       window.removeEventListener("beforeunload", onBeforeUnload);
@@ -789,6 +872,17 @@
         <span>Tentang Aplikasi</span>
         <kbd>v{appVersion}</kbd>
       </button>
+      <button
+        type="button"
+        class="pd-item"
+        onclick={() => {
+          isProjectMenuOpen = false;
+          openDonateModal("manual");
+        }}
+      >
+        <Heart size={13} />
+        <span>Dukung / Donasi (QRIS)</span>
+      </button>
 
       {#if projectStore.lastAutoSaveAt}
         <div class="pd-autosave-note">Auto-save terakhir: {projectStore.lastAutoSaveAt}</div>
@@ -848,6 +942,7 @@
         onOpenTeamDatabase={() => (isTeamDbOpen = true)}
         onOpenSeasonAnalytics={() => (isSeasonAnalyticsOpen = true)}
         onOpenAbout={() => (isAboutOpen = true)}
+        onOpenDonate={() => openDonateModal("manual")}
         onOpenArfLabs={openArfLabs}
       />
     {:else if projectStore.stage === "tagging"}
@@ -980,7 +1075,7 @@
         <div class="about-specs">
           <div class="about-spec-item">
             <span class="about-spec-lbl">AI Tracking</span>
-            <span class="about-spec-val">YOLO26-S (ONNX GPU)</span>
+            <span class="about-spec-val">YOLO26-S &amp; Seg (ONNX)</span>
           </div>
           <div class="about-spec-item">
             <span class="about-spec-lbl">Mesin Video</span>
@@ -1008,12 +1103,120 @@
           </span>
         </button>
 
+        <div class="about-license-box">
+          <div class="about-license-title">Lisensi: GNU AGPL-3.0 (100% Gratis &amp; Open-Source)</div>
+          <div class="about-license-attr">
+            Komponen pihak ketiga: Ultralytics YOLO26 (AGPL-3.0) · FFmpeg (GPL) · ONNX Runtime (MIT) · Whisper.cpp (MIT) · U2NetP (Apache-2.0) · Tauri (MIT/Apache-2.0).
+          </div>
+        </div>
+
         <div class="mm-actions">
+          <button
+            type="button"
+            class="mm-btn donate-accent"
+            onclick={() => {
+              isAboutOpen = false;
+              openDonateModal("manual");
+            }}
+          >
+            <Heart size={13} />
+            <span>Donasi QRIS</span>
+          </button>
           <button type="button" class="mm-btn" disabled={isCheckingUpdate} onclick={handleManualCheckUpdate}>
             {isCheckingUpdate ? "Memeriksa..." : "Cek Update"}
           </button>
           <button type="button" class="mm-btn primary" onclick={() => (isAboutOpen = false)}>Tutup</button>
         </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if isDonateOpen}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div class="meta-modal-backdrop" role="presentation" onclick={closeDonateModal}>
+      <div class="meta-modal-card donate-modal-card" role="dialog" aria-label="Dukung ARF FutsalTag" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+        <div class="donate-head">
+          {#if donateModalReason === "export"}
+            <span class="donate-export-pill">
+              Ekspor MP4 #{projectStore.lastExportCountForDonate} Berhasil!
+            </span>
+          {/if}
+          <div class="donate-title-row">
+            <Heart size={16} class="donate-heart-icon" />
+            <h3>Dukung ARF FutsalTag</h3>
+          </div>
+          <p class="donate-sub">
+            {#if donateModalReason === "export"}
+              Terima kasih telah menggunakan ARF FutsalTag! Jika aplikasi ini membantu tim Anda, donasi sukarela mendukung perawatan, rilis pembaruan, dan riset fitur baru.
+            {:else}
+              ARF FutsalTag 100% gratis &amp; open-source (AGPL-3.0). Donasi sukarela membantu biaya perawatan, rilis pembaruan, dan riset fitur baru.
+            {/if}
+          </p>
+        </div>
+
+        <div class="donate-qris-wrap">
+          <img
+            src="/qris-arflabs.png"
+            alt="QRIS GoPay Merchant ARF LABS"
+            class="donate-qris-img"
+          />
+        </div>
+
+        <p class="donate-caption">
+          QRIS GoPay Merchant — <strong>ARF LABS</strong> · Bisa di-scan dari GoPay, DANA, OVO, ShopeePay, dan semua m-banking.
+        </p>
+
+        {#if donateModalReason === "startup"}
+          <label class="donate-snooze-row">
+            <input type="checkbox" bind:checked={hideStartupDonate30d} />
+            <span>Sembunyikan saat buka aplikasi (30 hari)</span>
+          </label>
+        {/if}
+
+        <div class="mm-actions">
+          <button type="button" class="mm-btn" onclick={openArfLabs}>
+            <ExternalLink size={12} />
+            <span>arflabs.web.id</span>
+          </button>
+          <button type="button" class="mm-btn primary" onclick={closeDonateModal}>
+            {donateModalReason === "export"
+              ? "Lanjutkan"
+              : donateModalReason === "startup"
+                ? "Lewati"
+                : "Tutup"}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showSplash && !isProjectorWindow}
+    <div
+      class="app-splash"
+      class:leaving={isSplashLeaving}
+      role="button"
+      tabindex="0"
+      aria-label="Lewati intro ARF FutsalTag"
+      onclick={() => dismissSplash(true)}
+      onkeydown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          dismissSplash(true);
+        }
+      }}
+    >
+      <div class="splash-card">
+        <img src="/logo.png" alt="ARF FutsalTag" class="splash-logo" />
+        <div class="splash-brand-row">
+          <h2>ARF FutsalTag</h2>
+          <span class="about-ver-pill">v{appVersion}</span>
+        </div>
+        <p class="splash-sub">Futsal Video Analyser, Telestrator &amp; Tactical Board</p>
+        <div class="splash-progress-track">
+          <div class="splash-progress-fill"></div>
+        </div>
+        <div class="splash-footer">Powered by <strong>ARF Labs</strong></div>
+        <span class="splash-hint">Klik atau tekan Esc untuk lewati</span>
       </div>
     </div>
   {/if}
@@ -1831,5 +2034,237 @@
     font-size: 11px;
     font-weight: 600;
     color: #bae6fd;
+  }
+
+  .about-license-box {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(15, 23, 42, 0.35);
+    font-size: 10.5px;
+    line-height: 1.4;
+  }
+
+  .about-license-title {
+    font-weight: 700;
+    color: #e2e8f0;
+  }
+
+  .about-license-attr {
+    color: #94a3b8;
+  }
+
+  .mm-btn.donate-accent {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #fb7185;
+    border-color: rgba(244, 63, 94, 0.4);
+  }
+
+  .mm-btn.donate-accent:hover {
+    background: rgba(244, 63, 94, 0.14);
+    border-color: #fb7185;
+  }
+
+  .donate-modal-card {
+    max-width: 390px;
+  }
+
+  .donate-head {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .donate-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .donate-title-row h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 800;
+  }
+
+  .donate-title-row :global(.donate-heart-icon) {
+    color: #fb7185;
+  }
+
+  .donate-sub {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: #94a3b8;
+  }
+
+  .donate-qris-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 8px;
+    border-radius: 12px;
+    background: #ffffff;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+  }
+
+  .donate-qris-img {
+    max-height: 360px;
+    width: auto;
+    max-width: 100%;
+    border-radius: 8px;
+    display: block;
+  }
+
+  .donate-caption {
+    margin: 0;
+    text-align: center;
+    font-size: 11px;
+    line-height: 1.4;
+    color: #94a3b8;
+  }
+
+  .donate-caption strong {
+    color: #e2e8f0;
+  }
+
+  .donate-snooze-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    color: #94a3b8;
+    cursor: pointer;
+    align-self: center;
+    user-select: none;
+  }
+
+  .donate-export-pill {
+    align-self: flex-start;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #6ee7b7;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+
+  .app-splash {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      radial-gradient(circle at 50% 35%, rgba(14, 165, 233, 0.18), transparent 55%),
+      linear-gradient(160deg, #060b14 0%, #0b1628 55%, #07101f 100%);
+    opacity: 1;
+    transition: opacity 0.26s ease;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .app-splash.leaving {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .splash-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    padding: 32px 40px;
+    max-width: 440px;
+    animation: splashPopIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .splash-logo {
+    width: 96px;
+    height: 96px;
+    object-fit: contain;
+    border-radius: 22px;
+    filter: drop-shadow(0 12px 28px rgba(0, 240, 255, 0.28));
+  }
+
+  .splash-brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 4px;
+  }
+
+  .splash-brand-row h2 {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #f8fafc;
+  }
+
+  .splash-sub {
+    margin: 0;
+    font-size: 12.5px;
+    color: #94a3b8;
+  }
+
+  .splash-progress-track {
+    width: 240px;
+    height: 4px;
+    margin-top: 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.2);
+    overflow: hidden;
+  }
+
+  .splash-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #00f0ff, #38bdf8, #0ea5e9);
+    animation: splashFill 1.35s ease-out forwards;
+  }
+
+  .splash-footer {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: #94a3b8;
+  }
+
+  .splash-footer strong {
+    color: #38bdf8;
+    font-weight: 700;
+  }
+
+  .splash-hint {
+    font-size: 10.5px;
+    color: rgba(148, 163, 184, 0.65);
+  }
+
+  @keyframes splashPopIn {
+    from {
+      opacity: 0;
+      transform: scale(0.92) translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
+
+  @keyframes splashFill {
+    from {
+      width: 0%;
+    }
+    to {
+      width: 100%;
+    }
   }
 </style>

@@ -1,4 +1,4 @@
-# ARF FutsalTag (`v0.4.1`)
+# ARF FutsalTag (`v0.4.2`)
 
 **Aplikasi Desktop Analisis Video Pertandingan Futsal, Telestrasi Broadcast AI & Papan Taktik Interaktif (Windows & macOS — 100% Offline Bundle)**
 
@@ -57,3 +57,34 @@ bun run tauri dev
 
 - **Windows (`.exe` / `.msi`):** Jalankan `build-installer.bat` (memverifikasi aset offline via `scripts/prepare-offline-bundle.ps1`).
 - **macOS (`.dmg`):** Jalankan `bash build-macos-dmg.sh` atau otomatis lewat workflow GitHub Actions ([`.github/workflows/build-macos.yml`](./.github/workflows/build-macos.yml)) saat push ke `main` atau tag `v*`.
+
+---
+
+## Dukung Pengembangan (Donasi Sukarela)
+
+ARF FutsalTag **100% gratis & open-source** — seluruh fitur terbuka tanpa paywall. Jika aplikasi ini membantu tim Anda, donasi sukarela akan digunakan untuk biaya perawatan, rilis pembaruan, dan riset fitur baru.
+
+<details>
+<summary><strong>Tampilkan QRIS GoPay Merchant — ARF LABS</strong></summary>
+
+<p align="center">
+  <img src="./static/qris-arflabs.png" alt="QRIS GoPay Merchant ARF LABS" width="280" />
+  <br />
+  <sub>Bisa di-scan dari GoPay, DANA, OVO, ShopeePay, BCA, Mandiri, BRI, BNI, dan semua m-banking berlogo QRIS.</sub>
+</p>
+
+</details>
+
+---
+
+## Lisensi & Atribusi
+
+ARF FutsalTag dirilis di bawah lisensi **[GNU AGPL-3.0](./LICENSE)** (`AGPL-3.0-only`).
+
+Komponen pihak ketiga utama:
+- **Ultralytics YOLO26 (`yolo26s.onnx`, `yolo26s-seg.onnx`)** — `AGPL-3.0`
+- **FFmpeg & FFprobe** — `GPL` (kode sumber tersedia di https://ffmpeg.org)
+- **ONNX Runtime (`ort`)** — `MIT`
+- **Whisper.cpp (`ggml-base-q5_1.bin`)** — `MIT`
+- **U2NetP (`u2netp.onnx`)** — `Apache-2.0`
+- **Tauri v2** — `MIT / Apache-2.0`

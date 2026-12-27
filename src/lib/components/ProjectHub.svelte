@@ -33,6 +33,7 @@
     Camera,
     Info,
     ExternalLink,
+    Heart,
   } from "lucide-svelte";
 
   interface Props {
@@ -40,14 +41,16 @@
     onOpenTeamDatabase?: () => void;
     onOpenSeasonAnalytics?: () => void;
     onOpenAbout?: () => void;
+    onOpenDonate?: () => void;
     onOpenArfLabs?: () => void;
   }
 
   let {
-    appVersion = "0.4.1",
+    appVersion = "0.4.2",
     onOpenTeamDatabase,
     onOpenSeasonAnalytics,
     onOpenAbout,
+    onOpenDonate,
     onOpenArfLabs,
   }: Props = $props();
 
@@ -1199,16 +1202,27 @@
     </div>
 
     <div class="hub-footer-bar">
-      <button
-        type="button"
-        class="hub-ver-btn"
-        onclick={() => onOpenAbout?.()}
-        title="Tentang Aplikasi & Cek Versi"
-      >
-        <Info size={12} />
-        <span>ARF FutsalTag</span>
-        <span class="hub-ver-pill">v{appVersion}</span>
-      </button>
+      <div class="hub-footer-left">
+        <button
+          type="button"
+          class="hub-ver-btn"
+          onclick={() => onOpenAbout?.()}
+          title="Tentang Aplikasi & Cek Versi"
+        >
+          <Info size={12} />
+          <span>ARF FutsalTag</span>
+          <span class="hub-ver-pill">v{appVersion}</span>
+        </button>
+        <button
+          type="button"
+          class="hub-donate-btn"
+          onclick={() => onOpenDonate?.()}
+          title="Dukung pengembangan ARF FutsalTag via QRIS"
+        >
+          <Heart size={11} />
+          <span>Donasi</span>
+        </button>
+      </div>
       <div class="hub-powered">
         <span>Powered by</span>
         <button
@@ -2483,6 +2497,45 @@
     font-size: 11px;
     color: #94a3b8;
     flex-wrap: wrap;
+  }
+
+  .hub-footer-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .hub-donate-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(244, 63, 94, 0.3);
+    background: rgba(244, 63, 94, 0.08);
+    color: #fda4af;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  }
+
+  .hub-donate-btn:hover {
+    border-color: #fb7185;
+    background: rgba(244, 63, 94, 0.16);
+    color: #ffe4e6;
+  }
+
+  :global(html[data-theme="light"]) .hub-donate-btn {
+    color: #be123c;
+    border-color: rgba(190, 18, 60, 0.35);
+    background: rgba(244, 63, 94, 0.1);
+  }
+
+  :global(html[data-theme="light"]) .hub-donate-btn:hover {
+    color: #9f1239;
+    border-color: #be123c;
+    background: rgba(244, 63, 94, 0.18);
   }
 
   .hub-ver-btn {

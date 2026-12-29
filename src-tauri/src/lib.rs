@@ -412,6 +412,7 @@ pub fn run() {
             ai_tracker::track_single_player_onnx,
             ai_tracker::track_multi_points_onnx,
             ai_tracker::track_guided_anchors_onnx,
+            ai_tracker::cancel_active_ai_tracking,
             player_segmentation::check_seg_model_status,
             player_segmentation::segment_players_in_frame_onnx,
             player_segmentation::segment_players_range_onnx,

@@ -13,7 +13,9 @@ import type {
 } from '$lib/types';
 import {
   getElementPointsAtTime,
+  getElementPointVisibilityAtTime,
   getInterpolatedPosition,
+  getInterpolatedPositionWithVisibility,
   isElementVisibleAtTime,
   getElementLifespanOpacity,
 } from '$lib/tracking/playerTracker';
@@ -585,8 +587,13 @@ function drawSingleElement(
   options: RenderExportOptions,
   skipScreenBlend: boolean
 ) {
+  const hasPointTracks = Boolean(el.pointTracks && Object.keys(el.pointTracks).length > 0);
+  if (el.keyframes && el.keyframes.length >= 2 && !hasPointTracks) {
+    if (!getInterpolatedPositionWithVisibility(el.keyframes, currentTime)?.visible) return;
+  }
   const basePts = getElementPointsAtTime(el, currentTime);
   if (basePts.length === 0) return;
+  const ptVis = getElementPointVisibilityAtTime(el, currentTime);
   const resolvedPan = resolveCourtPanningPoints(el, basePts, currentTime, {
     frames: options.courtCalibrationFrames,
     fallbackAnchorTime: options.courtCalibrationAnchorTime,
@@ -960,8 +967,9 @@ function drawSingleElement(
     }
 
     case 'compactness-hull': {
-      if (pts.length < 3) break;
-      const hullPts = convexHull2D(pts);
+      const activePts = pts.filter((_, i) => ptVis[i]);
+      if (activePts.length < 3) break;
+      const hullPts = convexHull2D(activePts);
       if (hullPts.length < 3) break;
       const hullColor = el.color || '#38bdf8';
       ctx.save();
@@ -1005,7 +1013,7 @@ function drawSingleElement(
       ctx.stroke();
       ctx.setLineDash([]);
 
-      for (const p of pts) {
+      for (const p of activePts) {
         ctx.beginPath();
         ctx.arc(p.x * width, p.y * height, 4.5 * scaleFactor, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
@@ -1053,25 +1061,26 @@ function drawSingleElement(
     }
 
     case 'pressing-zone': {
-      if (pts.length < 3) break;
+      const activePts = pts.filter((_, i) => ptVis[i]);
+      if (activePts.length < 3) break;
       const baseColor = el.color || '#f59e0b';
       const zoneAlpha = animStyle === 'draw-on' ? 0.22 * eased : 0.22;
 
       ctx.save();
       ctx.beginPath();
-      ctx.moveTo(pts[0].x * width, pts[0].y * height);
-      let sumX = pts[0].x;
-      let sumY = pts[0].y;
-      let minPxX = pts[0].x * width;
+      ctx.moveTo(activePts[0].x * width, activePts[0].y * height);
+      let sumX = activePts[0].x;
+      let sumY = activePts[0].y;
+      let minPxX = activePts[0].x * width;
       let maxPxX = minPxX;
-      let minPxY = pts[0].y * height;
+      let minPxY = activePts[0].y * height;
       let maxPxY = minPxY;
-      for (let i = 1; i < pts.length; i++) {
-        const px = pts[i].x * width;
-        const py = pts[i].y * height;
+      for (let i = 1; i < activePts.length; i++) {
+        const px = activePts[i].x * width;
+        const py = activePts[i].y * height;
         ctx.lineTo(px, py);
-        sumX += pts[i].x;
-        sumY += pts[i].y;
+        sumX += activePts[i].x;
+        sumY += activePts[i].y;
         if (px < minPxX) minPxX = px;
         if (px > maxPxX) maxPxX = px;
         if (py < minPxY) minPxY = py;
@@ -1091,9 +1100,9 @@ function drawSingleElement(
 
       // Solid glowing outer border
       ctx.beginPath();
-      ctx.moveTo(pts[0].x * width, pts[0].y * height);
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i].x * width, pts[i].y * height);
+      ctx.moveTo(activePts[0].x * width, activePts[0].y * height);
+      for (let i = 1; i < activePts.length; i++) {
+        ctx.lineTo(activePts[i].x * width, activePts[i].y * height);
       }
       ctx.closePath();
       ctx.strokeStyle = baseColor;
@@ -1111,7 +1120,7 @@ function drawSingleElement(
       ctx.restore();
 
       // Vertex anchor dots
-      for (const p of pts) {
+      for (const p of activePts) {
         ctx.beginPath();
         ctx.arc(p.x * width, p.y * height, 4.5 * scaleFactor, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
@@ -1121,8 +1130,8 @@ function drawSingleElement(
         ctx.stroke();
       }
 
-      const cx = (sumX / pts.length) * width;
-      const cy = (sumY / pts.length) * height;
+      const cx = (sumX / activePts.length) * width;
+      const cy = (sumY / activePts.length) * height;
       const zoneLabel = el.label || 'Zona Pressing';
       ctx.font = `bold ${Math.round(12 * scaleFactor)}px system-ui`;
       const tm = ctx.measureText(zoneLabel);
@@ -1152,15 +1161,18 @@ function drawSingleElement(
       if (pts.length < 2) break;
       const linkColor = el.color || '#00f0ff';
       const drawT = animStyle === 'draw-on' ? eased : 1;
-      const segs = pts.length - 1;
+      const isClosed = Boolean(el.closed) && pts.length >= 3;
+      const segs = isClosed ? pts.length : pts.length - 1;
       const activeProg = drawT * segs;
 
       // Glowing formation connecting lines
       for (let i = 0; i < segs; i++) {
         const segT = Math.max(0, Math.min(1, activeProg - i));
         if (segT <= 0) break;
+        const nextIdx = (i + 1) % pts.length;
+        if (!ptVis[i] || !ptVis[nextIdx]) continue;
         const p1 = { x: pts[i].x * width, y: pts[i].y * height };
-        const p2Full = { x: pts[i + 1].x * width, y: pts[i + 1].y * height };
+        const p2Full = { x: pts[nextIdx].x * width, y: pts[nextIdx].y * height };
         const p2 = {
           x: p1.x + (p2Full.x - p1.x) * segT,
           y: p1.y + (p2Full.y - p1.y) * segT,
@@ -1184,7 +1196,7 @@ function drawSingleElement(
         if (options.homographyResult && segT > 0.6) {
           const distM = getCalibratedDistanceMeters(
             pts[i],
-            pts[i + 1],
+            pts[nextIdx],
             options.homographyResult.H_inv
           );
           const mx = (p1.x + p2Full.x) / 2;
@@ -1207,7 +1219,9 @@ function drawSingleElement(
       }
 
       // 3D perspective floor ellipse ring at each player node
-      for (const pt of pts) {
+      for (let ni = 0; ni < pts.length; ni++) {
+        if (!ptVis[ni]) continue;
+        const pt = pts[ni];
         const nx = pt.x * width;
         const ny = pt.y * height;
         const erx = 26 * scaleFactor;
@@ -1303,7 +1317,7 @@ function drawSingleElement(
     }
 
     case 'distance-line': {
-      if (pts.length < 2) break;
+      if (pts.length < 2 || !ptVis[0] || !ptVis[1]) break;
       const p1 = { x: pts[0].x * width, y: pts[0].y * height };
       const p2Full = { x: pts[1].x * width, y: pts[1].y * height };
       const drawT = animStyle === 'draw-on' ? eased : 1;

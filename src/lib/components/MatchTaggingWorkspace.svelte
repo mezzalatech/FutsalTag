@@ -1181,8 +1181,7 @@
               overlayFps: batchOverlayFps,
               targetHeight: 720,
               freezeSec,
-              pauseDuration:
-                effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
+              pauseDuration: effectiveStops[0]?.duration ?? 0,
               freezeOverlayBase64:
                 freezeStopsPayload[0]?.overlay_base64 ?? null,
               voiceoverBase64: tag.voiceoverAudioBase64 || null,
@@ -1203,8 +1202,7 @@
               startSec: tag.startTime,
               durationSec: clipDur,
               freezeSec,
-              pauseDuration:
-                effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
+              pauseDuration: effectiveStops[0]?.duration ?? 0,
               overlayBase64: freezeStopsPayload[0]?.overlay_base64 ?? null,
               voiceoverBase64: tag.voiceoverAudioBase64 || null,
               targetHeight: 720,
@@ -1395,8 +1393,7 @@
             overlayFps: qeOverlayFps,
             targetHeight,
             freezeSec,
-            pauseDuration:
-              effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
+            pauseDuration: effectiveStops[0]?.duration ?? 0,
             freezeOverlayBase64:
               freezeStopsPayload[0]?.overlay_base64 ?? null,
             voiceoverBase64: useTel ? tag.voiceoverAudioBase64 || null : null,
@@ -1417,8 +1414,7 @@
             startSec: tag.startTime,
             durationSec: clipDur,
             freezeSec,
-            pauseDuration:
-              effectiveStops[0]?.duration ?? tag.pauseDuration ?? 3.0,
+            pauseDuration: effectiveStops[0]?.duration ?? 0,
             overlayBase64: freezeStopsPayload[0]?.overlay_base64 ?? null,
             voiceoverBase64: useTel ? tag.voiceoverAudioBase64 || null : null,
             targetHeight,

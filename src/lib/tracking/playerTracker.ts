@@ -398,6 +398,52 @@ export function getInterpolatedPosition(
   return null;
 }
 
+export function getInterpolatedPositionWithVisibility(
+  keyframes: TrackingKeyframe[],
+  time: number,
+  maxEdgeSec: number = 0.45,
+  maxGapSec: number = 0.65
+): { point: Point2D; visible: boolean } | null {
+  if (!keyframes || keyframes.length === 0) return null;
+  if (keyframes.length === 1) {
+    return { point: { x: keyframes[0].x, y: keyframes[0].y }, visible: true };
+  }
+
+  const first = keyframes[0];
+  const last = keyframes[keyframes.length - 1];
+  if (time < first.time - maxEdgeSec) {
+    return { point: { x: first.x, y: first.y }, visible: false };
+  }
+  if (time > last.time + maxEdgeSec) {
+    return { point: { x: last.x, y: last.y }, visible: false };
+  }
+
+  for (let i = 0; i < keyframes.length - 1; i++) {
+    const k1 = keyframes[i];
+    const k2 = keyframes[i + 1];
+    if (time > k1.time && time < k2.time && k2.time - k1.time > maxGapSec) {
+      return { point: { x: k1.x, y: k1.y }, visible: false };
+    }
+  }
+
+  const pt = getInterpolatedPosition(keyframes, time);
+  return pt ? { point: pt, visible: true } : null;
+}
+
+export function getElementPointVisibilityAtTime(el: DrawingElement, time: number): boolean[] {
+  if (!el.points || el.points.length === 0) return [];
+  if (el.pointTracks && Object.keys(el.pointTracks).length > 0) {
+    return el.points.map((_, idx) => {
+      const kfs = el.pointTracks?.[idx];
+      if (kfs && kfs.length >= 2) {
+        return getInterpolatedPositionWithVisibility(kfs, time)?.visible ?? true;
+      }
+      return true;
+    });
+  }
+  return el.points.map(() => true);
+}
+
 export function getElementPointsAtTime(el: DrawingElement, time: number): Point2D[] {
   if (!el.points || el.points.length === 0) return [];
 

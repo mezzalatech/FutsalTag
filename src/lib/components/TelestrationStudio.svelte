@@ -963,6 +963,7 @@
       if (videoEl) videoEl.playbackRate = 1.0;
       singleTrackAbortController?.abort();
       multiTrackAbortController?.abort();
+      cancelBackendAiTracking();
     };
   });
 
@@ -976,6 +977,7 @@
     if (videoEl) videoEl.playbackRate = 1.0;
     singleTrackAbortController?.abort();
     multiTrackAbortController?.abort();
+    cancelBackendAiTracking();
   });
 
   function syncCanvasSize() {
@@ -1013,22 +1015,9 @@
   }
 
   function getEffectiveFreezeStops(): FreezeStop[] {
-    if (freezeStops.length > 0) {
-      return [...freezeStops]
-        .filter((s) => s.duration >= 0.2)
-        .sort((a, b) => a.time - b.time);
-    }
-    if (pauseDuration >= 0.2) {
-      return [
-        {
-          id: "legacy-freeze",
-          time: freezeTime || (activeClip ? (activeClip.startTime + activeClip.endTime) / 2 : 0),
-          duration: pauseDuration,
-          label: "Jeda Freeze",
-        },
-      ];
-    }
-    return [];
+    return [...freezeStops]
+      .filter((s) => s.duration >= 0.2)
+      .sort((a, b) => a.time - b.time);
   }
 
   function addFreezeStopAtPlayhead() {
@@ -1806,6 +1795,8 @@
     inProgressDrawing = null;
     draftCursorPt = null;
     isTwoPointClickArmed = false;
+    isPlayerPickMode = false;
+    hoveredPlayerBoxIdx = null;
     drawCanvas();
 
     if (
@@ -2221,11 +2212,28 @@
             commitCompletedDrawing(created, boxesSnap);
           }
         } else if (
-          activeTool !== "player-link" &&
           inProgressDrawing.points.length >= 3 &&
-          Math.hypot(snapped.point.x - p0.x, snapped.point.y - p0.y) < 0.035
+          (() => {
+            const b0 = inProgressMatchedBoxes.get(0);
+            const sameFirstBox = Boolean(
+              b0 &&
+                snapped.box &&
+                Math.hypot(
+                  snapped.box.foot_x - b0.foot_x,
+                  snapped.box.foot_y - b0.foot_y,
+                ) < 0.01,
+            );
+            return (
+              sameFirstBox ||
+              Math.hypot(snapped.point.x - p0.x, snapped.point.y - p0.y) < 0.055
+            );
+          })()
         ) {
-          const created = { ...inProgressDrawing, points: [...inProgressDrawing.points] };
+          const created: DrawingElement = {
+            ...inProgressDrawing,
+            points: [...inProgressDrawing.points],
+            closed: activeTool === "player-link" ? true : undefined,
+          };
           const boxesSnap = new Map(inProgressMatchedBoxes);
           inProgressMatchedBoxes.clear();
           commitCompletedDrawing(created, boxesSnap);
@@ -2743,7 +2751,11 @@
     }
   }
 
-  // Scan current video frame with YOLOX-Nano for AI Player Picker
+  function cancelBackendAiTracking() {
+    if (isTauriDesktop()) invoke("cancel_active_ai_tracking").catch(() => {});
+  }
+
+  // Scan current video frame with YOLO26-S for AI Player Picker
   async function scanPlayersInCurrentFrame() {
     if (isScanningPlayers) return;
     if (videoEl && !videoEl.paused) {
@@ -2764,6 +2776,7 @@
     }
 
     isScanningPlayers = true;
+    cancelBackendAiTracking();
     exportNotice = `Memindai pemain pada ${currentTime.toFixed(2)}s (${aiEngineLabel})...`;
     try {
       const allBoxes = await detectPlayersInFrameOnnx(
@@ -2812,6 +2825,7 @@
   ) {
     if (isSingleTracking) {
       singleTrackAbortController?.abort();
+      cancelBackendAiTracking();
       isSingleTracking = false;
     }
 
@@ -2869,6 +2883,12 @@
       }
 
       // Browser / non-ONNX fallback using bidirectional template + histogram tracking
+      if (
+        singleTrackAbortController.signal.aborted ||
+        (onnxErr && /dibatalkan/i.test(onnxErr))
+      ) {
+        return;
+      }
       if (trackedKfs.length <= 1 && videoEl) {
         const boxW = matchedBox?.w ?? 0.055;
         const boxH = matchedBox?.h ?? 0.11;
@@ -2908,9 +2928,14 @@
         drawings = [...drawings];
         drawCanvas();
         lastTrackDiagnostics = diagSummary;
+        const lastKfTime = trackedKfs[trackedKfs.length - 1]?.time ?? end;
+        const earlyLossNote =
+          lastKfTime < end - 1.5
+            ? ` · Target lepas di ${(lastKfTime - start).toFixed(1)}s (seret & Guided Re-Track)`
+            : "";
         exportNotice = onnxErr
-          ? `Peringatan ONNX (${onnxErr}) — memakai ${diagSummary}`
-          : `Terkunci! ${diagSummary} — tekan Play untuk lihat.`;
+          ? `Peringatan ONNX (${onnxErr}) — memakai ${diagSummary}${earlyLossNote}`
+          : `Terkunci! ${diagSummary}${earlyLossNote} — tekan Play untuk lihat.`;
         setTimeout(() => (exportNotice = null), 5000);
       } else {
         exportNotice = onnxErr
@@ -2938,6 +2963,7 @@
 
     if (isSingleTracking) {
       singleTrackAbortController?.abort();
+      cancelBackendAiTracking();
       isSingleTracking = false;
       return;
     }
@@ -3027,6 +3053,7 @@
 
     if (isSingleTracking) {
       singleTrackAbortController?.abort();
+      cancelBackendAiTracking();
       isSingleTracking = false;
       return;
     }
@@ -3462,6 +3489,7 @@
     if (el.points.length < 2) return;
     if (isMultiPointTracking) {
       multiTrackAbortController?.abort();
+      cancelBackendAiTracking();
       isMultiPointTracking = false;
       return;
     }
@@ -3517,6 +3545,12 @@
         }
       }
 
+      if (
+        multiTrackAbortController.signal.aborted ||
+        (onnxErr && /dibatalkan/i.test(onnxErr))
+      ) {
+        return;
+      }
       if (Object.keys(nextPointTracks).length === 0 && videoEl) {
         for (let idx = 0; idx < ptsCount; idx++) {
           if (multiTrackAbortController.signal.aborted) break;
@@ -3877,7 +3911,7 @@
           overlayFps,
           targetHeight: 720,
           freezeSec,
-          pauseDuration: effectiveStops[0]?.duration ?? pauseDuration ?? 0,
+          pauseDuration: effectiveStops[0]?.duration ?? 0,
           freezeOverlayBase64: freezeStopsPayload[0]?.overlay_base64 ?? null,
           cameraZoom: cameraZoomTuple,
           voiceoverBase64: voiceoverAudio || null,
@@ -4006,7 +4040,7 @@
           startSec: activeClip.startTime,
           durationSec: activeClip.endTime - activeClip.startTime,
           freezeSec,
-          pauseDuration: effectiveStops[0]?.duration ?? pauseDuration ?? 0,
+          pauseDuration: effectiveStops[0]?.duration ?? 0,
           overlayBase64: freezeStopsPayload[0]?.overlay_base64 ?? null,
           voiceoverBase64: voiceoverAudio || null,
           targetHeight: 1080,
@@ -4560,17 +4594,61 @@
 
     <!-- CANVAS & VIDEO VIEWER -->
     <div class="canvas-viewer-container" bind:this={videoContainer}>
-      {#if !isFreezeActive && (isSingleTracking || isPlayerPickMode || isLiveStepTrack || isLiveFollowDrag || isMultiTracking || (activeTool !== "note-text" && activeTool !== "freehand" && activeTool !== "timer-overlay" && activeTool !== "mini-radar"))}
+      {#if !isFreezeActive && (isSingleTracking || isMultiPointTracking || isPlayerPickMode || isLiveStepTrack || isLiveFollowDrag || isMultiTracking || (activeTool !== "note-text" && activeTool !== "freehand" && activeTool !== "timer-overlay" && activeTool !== "mini-radar"))}
         <div class="player-picker-bar">
-          {#if isSingleTracking}
+          {#if inProgressDrawing && isMultiPointTool(inProgressDrawing.type) && inProgressDrawing.type !== "angle-tool"}
+            {@const minPts = inProgressDrawing.type === "player-link" ? 2 : 3}
+            {#if inProgressDrawing.points.length >= minPts}
+              <button
+                type="button"
+                class="picker-launch-btn"
+                onclick={finishInProgressMultiPoint}
+                title="Selesaikan & lacak semua titik sekarang (Enter / Klik Kanan)"
+              >
+                ✓ Selesai ({inProgressDrawing.points.length} titik)
+              </button>
+            {:else}
+              <span class="picker-status-badge">
+                {inProgressDrawing.points.length} titik (klik pemain lagi...)
+              </span>
+            {/if}
+            <button
+              type="button"
+              class="picker-close-btn"
+              onclick={() => {
+                inProgressDrawing = null;
+                draftCursorPt = null;
+                inProgressMatchedBoxes.clear();
+              }}
+              title="Batalkan gambar yang sedang dibuat (Esc)"
+            >
+              Batal
+            </button>
+          {/if}
+
+          {#if isSingleTracking || isMultiPointTracking}
             <span class="picker-status-badge tracking">
               <Activity size={13} />
               <span>
-                Melacak gerak pemain (AI ROI {trackDirection === "forward"
-                  ? "Maju"
-                  : "2-Arah"})...
+                {isMultiPointTracking
+                  ? "Melacak titik pemain (AI)..."
+                  : `Melacak gerak pemain (AI ROI ${trackDirection === "forward" ? "Maju" : "2-Arah"})...`}
               </span>
             </span>
+            <button
+              type="button"
+              class="picker-close-btn"
+              onclick={() => {
+                singleTrackAbortController?.abort();
+                multiTrackAbortController?.abort();
+                cancelBackendAiTracking();
+                isSingleTracking = false;
+                isMultiPointTracking = false;
+              }}
+              title="Batalkan pelacakan AI sekarang"
+            >
+              Batal
+            </button>
           {:else if isPlayerPickMode}
             <span class="picker-status-badge" class:stale={isPickerStale}>
               <Crosshair size={13} />
@@ -4652,17 +4730,7 @@
               <span>{autoTrackOnClick ? "Auto-Track: ON" : "Auto-Track: OFF"}</span>
             </button>
 
-            {#if inProgressDrawing && (inProgressDrawing.type === "player-link" || inProgressDrawing.type === "pressing-zone" || inProgressDrawing.type === "compactness-hull")}
-              <button
-                type="button"
-                class="picker-retrack-btn"
-                onclick={finishInProgressMultiPoint}
-                title="Selesaikan gambar multi-titik (bisa juga double-klik, klik kanan, klik titik awal, atau tekan Enter)"
-              >
-                <Check size={12} />
-                <span>Selesai Gambar ({inProgressDrawing.points.length} titik · 2x Klik / Enter)</span>
-              </button>
-            {:else if isTwoPointClickArmed && inProgressDrawing}
+            {#if isTwoPointClickArmed && inProgressDrawing}
               <span class="picker-hint" style="font-size:11px; color:#38bdf8; font-weight:600; padding:0 6px;">
                 Klik titik tujuan (atau klik kanan / Esc untuk batal)
               </span>
@@ -5193,6 +5261,22 @@
             />
             <span>Tempel Lantai (Chroma Floor)</span>
           </label>
+
+          {#if selectedElement.type === "player-link" && selectedElement.points.length >= 3}
+            <label class="prop-check-row">
+              <input
+                type="checkbox"
+                checked={Boolean(selectedElement.closed)}
+                onchange={(e) => {
+                  if (!selectedElement) return;
+                  selectedElement.closed =
+                    (e.currentTarget as HTMLInputElement).checked || undefined;
+                  drawings = [...drawings];
+                }}
+              />
+              <span>Tutup Formasi (Segitiga/Poligon)</span>
+            </label>
+          {/if}
 
           {#if isPitchCalibrated && temporalCalibrationFrames.length > 1 && isCourtAnchorableTool(selectedElement.type) && !(selectedElement.keyframes?.length)}
             <label class="prop-check-row">

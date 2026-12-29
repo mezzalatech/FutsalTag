@@ -183,7 +183,7 @@ export function getEffectiveFreezeStopsForTag(
   const start = tag.startTime;
   const end = Math.max(start + 0.2, tag.endTime);
 
-  if (tag.freezeStops && tag.freezeStops.length > 0) {
+  if (Array.isArray(tag.freezeStops)) {
     const valid = tag.freezeStops
       .filter((s) => s.duration >= 0.2)
       .map((s) => ({
@@ -203,13 +203,13 @@ export function getEffectiveFreezeStopsForTag(
     return deduped;
   }
 
-  const pd = tag.pauseDuration ?? fallbackPauseDuration ?? 3.0;
-  if (pd >= 0.2) {
-    const rawTime = tag.freezeTimestamp ?? (start + end) / 2;
+  // Ancient .futsal fallback: only infer a stop when freezeStops was never written AND freezeTimestamp exists.
+  const pd = tag.pauseDuration ?? fallbackPauseDuration ?? 0;
+  if (typeof tag.freezeTimestamp === 'number' && pd >= 0.2) {
     return [
       {
         id: 'legacy-freeze',
-        time: Math.max(start, Math.min(end, rawTime)),
+        time: Math.max(start, Math.min(end, tag.freezeTimestamp)),
         duration: pd,
         label: 'Jeda Freeze',
       },

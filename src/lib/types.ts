@@ -129,6 +129,7 @@ export interface DrawingElement {
   cameraZoomTarget?: CameraZoomTarget;
   pointTracks?: Record<number, TrackingKeyframe[]>; // Multi-point binding (index -> keyframes)
   pointTrackIds?: Record<number, string>;           // Track IDs bound per point index
+  closed?: boolean;         // Close player-link chain (e.g. 3-player triangle with only 3 tracked points)
   courtAnchorTime?: number; // Video timestamp when static floor points were placed/edited
   lockToCourt?: boolean;    // Follow tracked camera panning homography when true/unset
 }

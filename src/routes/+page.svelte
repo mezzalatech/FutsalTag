@@ -136,7 +136,7 @@
   let isInstallingUpdate = $state(false);
   let updateProgress = $state(0);
   let updateError = $state<string | null>(null);
-  let appVersion = $state<string>(pkg.version || "0.4.2");
+  let appVersion = $state<string>(pkg.version || "0.4.3");
   let isAboutOpen = $state(false);
   let isDonateOpen = $state(false);
   let donateModalReason = $state<"startup" | "export" | "manual">("manual");
